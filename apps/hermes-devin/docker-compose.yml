@@ -1,8 +1,9 @@
 # Devin のモデルを hermes-devin-acp (raffr85/hermes-devin-acp) で使うインスタンス。
 # plugin は Devin の shell / fs をこのコンテナの中で承認なしに動かすので、第三者の文章 (X) を読む
-# hermes-claude には入れず 1 本に分けた。共有 coolify network には繋がず、届く先は tuwunel
-# (hermes-matrix) と healthcheck の ntfy (hermes-alerts) だけ。dashboard は公開しない。
-# devin CLI と plugin と資格情報は volume (/opt/data) に置く。
+# hermes-claude には入れず 1 本に分けた。同じ理由で、hermes-claude も居る hermes-matrix / hermes-alerts
+# には入れず、tuwunel とだけ繋がる専用 network に置く (Coolify の connect_to_docker_network も false)。
+# healthcheck は docker の health だけで、ntfy には通知しない (通知の token を Devin から読める所に置かない)。
+# dashboard は公開しない。devin CLI と plugin と資格情報は volume (/opt/data) に置く。
 services:
   hermes-devin:
     # plugin は Hermes v0.23.2 以上を要する。:latest は oi1 で古い版 (v0.22.1) のまま残るので版で指す
@@ -22,8 +23,7 @@ services:
       start_period: 15m
     networks:
       - default
-      - hermes-matrix
-      - hermes-alerts
+      - hermes-devin-matrix
     deploy:
       resources:
         limits:
@@ -33,7 +33,6 @@ volumes:
   hermes-devin-data:
 
 networks:
-  hermes-matrix:
-    external: true
-  hermes-alerts:
+  # 作成は oi1 で 1 回: sudo docker network create hermes-devin-matrix (tuwunel 側は apps/matrix)
+  hermes-devin-matrix:
     external: true

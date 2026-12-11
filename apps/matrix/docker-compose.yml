@@ -26,6 +26,7 @@ services:
     networks:
       - default
       - hermes-matrix
+      - hermes-devin-matrix
     labels:
       - "traefik.http.services.tuwunel.loadbalancer.server.port=6167"
     ulimits:
@@ -45,4 +46,8 @@ volumes:
 # 作成は oi1 で 1 回: sudo docker network create hermes-matrix
 networks:
   hermes-matrix:
+    external: true
+  # apps/hermes-devin は承認なしの shell (Devin) を持つので、hermes-claude も居る hermes-matrix には入れず
+  # tuwunel とだけ繋ぐ。作成は oi1 で 1 回: sudo docker network create hermes-devin-matrix
+  hermes-devin-matrix:
     external: true
