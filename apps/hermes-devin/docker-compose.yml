@@ -1,0 +1,39 @@
+# Devin のモデルを hermes-devin-acp (raffr85/hermes-devin-acp) で使うインスタンス。
+# plugin は Devin の shell / fs をこのコンテナの中で承認なしに動かすので、第三者の文章 (X) を読む
+# hermes-claude には入れず 1 本に分けた。共有 coolify network には繋がず、届く先は tuwunel
+# (hermes-matrix) と healthcheck の ntfy (hermes-alerts) だけ。dashboard は公開しない。
+# devin CLI と plugin と資格情報は volume (/opt/data) に置く。
+services:
+  hermes-devin:
+    # plugin は Hermes v0.23.2 以上を要する。:latest は oi1 で古い版 (v0.22.1) のまま残るので版で指す
+    image: nousresearch/hermes-agent:v1.0.0
+    restart: unless-stopped
+    environment:
+      HERMES_INSTANCE: hermes-devin
+    volumes:
+      - hermes-devin-data:/opt/data
+      - ./healthcheck.py:/opt/healthcheck.py:ro
+    command: ["gateway", "run"]
+    healthcheck:
+      test: ["CMD", "python3", "/opt/healthcheck.py"]
+      interval: 60s
+      timeout: 20s
+      retries: 2
+      start_period: 15m
+    networks:
+      - default
+      - hermes-matrix
+      - hermes-alerts
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+
+volumes:
+  hermes-devin-data:
+
+networks:
+  hermes-matrix:
+    external: true
+  hermes-alerts:
+    external: true

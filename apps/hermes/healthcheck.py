@@ -6,7 +6,7 @@ gateway は plugin の読み込みが時間切れになると、その platform 
 connected も残るので、writer_pid が今の pid のものだけを数える。
 
 異常 / 回復に変わったときだけ ntfy の HERMES_ALERT_NTFY_TOPIC に 1 通送る。
-apps/hermes と apps/hermes-oauth に同じものを置く (Coolify は base directory しか展開しない)。
+apps/hermes / apps/hermes-oauth / apps/hermes-devin に同じものを置く (Coolify は base directory しか展開しない)。
 """
 import json
 import os
