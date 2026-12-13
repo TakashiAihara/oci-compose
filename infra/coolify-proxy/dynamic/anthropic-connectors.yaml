@@ -1,0 +1,77 @@
+# Requests from Anthropic's outbound ranges (Claude custom connectors, used from Claude Duet)
+# may reach only the MCP and OAuth paths listed here; everything else they ask for is 403.
+# The ranges are Anthropic's published outbound addresses (platform docs, api/ip-addresses)
+# and are shared by every Anthropic customer, so each allowed path still needs its own auth.
+#
+# Deployed by copying this file to /data/coolify/proxy/dynamic/ on oi1 (the file provider
+# watches the directory). The NSG ingress that lets these ranges reach 443 is described in
+# infra/coolify-proxy/README.md.
+#
+# ClientIP matches the TCP peer address, not X-Forwarded-For, and Docker's DNAT keeps the
+# peer address (Traefik sees 192.168.0.x for home clients), so the match cannot be spoofed
+# with a header.
+http:
+  middlewares:
+    anthropic-deny:
+      # Only 127.0.0.1 passes, so every request this middleware sees is answered 403.
+      ipAllowList:
+        sourceRange:
+          - 127.0.0.1/32
+
+  services:
+    anthropic-outline:
+      loadBalancer:
+        servers:
+          - url: "http://outline:3000"
+    kaneo-mcp:
+      loadBalancer:
+        servers:
+          - url: "http://kaneo-mcp:8080"
+
+  routers:
+    # Priorities sit above every rule-length priority Coolify generates, and the allow
+    # routers above the deny routers.
+    anthropic-deny-https:
+      rule: "ClientIP(`160.79.104.0/21`) || ClientIP(`153.61.208.0/20`)"
+      priority: 100000
+      entryPoints:
+        - https
+      middlewares:
+        - anthropic-deny
+      service: noop@internal
+      tls: {}
+    anthropic-deny-http:
+      rule: "ClientIP(`160.79.104.0/21`) || ClientIP(`153.61.208.0/20`)"
+      priority: 100000
+      entryPoints:
+        - http
+      middlewares:
+        - anthropic-deny
+      service: noop@internal
+
+    # Outline's MCP takes OAuth with dynamic client registration. /oauth/authorize is left
+    # out: the sign-in page opens in the user's browser, which reaches Outline from home.
+    anthropic-outline-mcp:
+      rule: "(ClientIP(`160.79.104.0/21`) || ClientIP(`153.61.208.0/20`)) && Host(`outline.takashiaihara.site`) && (Path(`/mcp`) || PathPrefix(`/.well-known/oauth-`) || Path(`/oauth/token`) || Path(`/oauth/register`) || Path(`/oauth/revoke`))"
+      priority: 200000
+      entryPoints:
+        - https
+      service: anthropic-outline
+      tls: {}
+
+    # kaneo-cli's MCP server (apps/kaneo-mcp) takes a fixed bearer token, so only /mcp is needed.
+    anthropic-kaneo-mcp:
+      rule: "(ClientIP(`160.79.104.0/21`) || ClientIP(`153.61.208.0/20`)) && Host(`kaneo-mcp.takashiaihara.site`) && Path(`/mcp`)"
+      priority: 200000
+      entryPoints:
+        - https
+      service: kaneo-mcp
+      tls: {}
+    # The same endpoint for clients that already reach 443 (home, WireGuard), to try the
+    # server before adding the connector.
+    kaneo-mcp:
+      rule: "Host(`kaneo-mcp.takashiaihara.site`) && Path(`/mcp`)"
+      entryPoints:
+        - https
+      service: kaneo-mcp
+      tls: {}

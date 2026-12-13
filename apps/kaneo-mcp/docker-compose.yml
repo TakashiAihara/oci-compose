@@ -1,0 +1,21 @@
+services:
+  kaneo-mcp:
+    # kaneo-cli's MCP server (Streamable HTTP, POST /mcp) for the Claude custom connector used
+    # from Claude Duet. Kaneo's own /api/mcp issues 30-day tokens with no refresh, so the
+    # connector would drop every 30 days; this one holds an API key that does not expire.
+    # Design: kaneo-cli docs/design/mcp-server.md. Routing and the Anthropic-only exposure:
+    # infra/coolify-proxy/dynamic/anthropic-connectors.yaml.
+    build: .
+    image: kaneo-mcp:local
+    restart: unless-stopped
+    expose:
+      - "8080"
+    environment:
+      # oi1 cannot reach its own public name (no NAT hairpin), so Kaneo is called over the
+      # coolify network
+      KANEO_API_URL: http://kaneo:5173
+      # API key of the Kaneo user kept for Claude Duet: writes are made as that user, and it
+      # sees only the workspaces that user is a member of
+      KANEO_API_KEY: ${KANEO_API_KEY:?set via Coolify env}
+      # Bearer token the connector sends as a fixed Authorization header (32+ printable chars)
+      KANEO_MCP_TOKEN: ${KANEO_MCP_TOKEN:?set via Coolify env}
