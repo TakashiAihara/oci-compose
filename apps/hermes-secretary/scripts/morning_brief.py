@@ -1,7 +1,7 @@
 """朝の 1 通 (今日の予定 + 期日の近い kaneo タスク + 習慣の確認) を組んで stdout に出す。
 
-Hermes の cron に `--no-agent` で載せ、出力をそのまま #secretary に送る (kaneo home-infra#84 の
-判断キュー D-04)。Devin は承認なしの shell と鍵を持つので、第三者が書ける文字列を出さない: 予定の題は
+Hermes の cron に `--no-agent` で載せ、出力を LLM に通さずそのまま #secretary に送る。
+Devin は承認なしの shell と鍵を持つので、第三者が書ける文字列を出さない: 予定の題は
 自分が作った予定のものだけを出し、他人からの招待は時刻だけにする。#secretary で本人が返信や引用を
 すると、送った本文が Devin に届くため (cron.mirror_delivery は既定で切れているが、引用は止められない)。
 取れなかった欄は黙って省かず「取れなかった」と書く。1 欄でも取れなければ exit 1 にする。Hermes v1.0.0
@@ -24,8 +24,8 @@ import urllib.parse
 import urllib.request
 
 JST = dt.timezone(dt.timedelta(hours=9))
-DIR = os.environ.get("SECRETARY_DIR", "/opt/data/secretary")
-KANEO_BIN = os.environ.get("KANEO_BIN", "/opt/data/.local/bin/kaneo")
+DIR = "/opt/data/secretary"
+KANEO_BIN = "/opt/data/.local/bin/kaneo"
 # 期限切れに加えて、今日から何日先までの期日を載せるか
 DUE_AHEAD_DAYS = 3
 WEEKDAYS = "月火水木金土日"
