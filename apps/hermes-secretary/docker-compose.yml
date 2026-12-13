@@ -19,7 +19,8 @@ services:
     volumes:
       - hermes-secretary-data:/opt/data
       - ./healthcheck.py:/opt/healthcheck.py:ro
-      # Hermes の cron は ~/.hermes/scripts/ の下の script しか取らないので、そこへ repo の版を重ねる
+      # Hermes の cron は $HERMES_HOME/scripts/ (このイメージでは /opt/data/scripts/) の下の script しか
+      # 取らないので、そこへ repo の版を重ねる
       - ./scripts/morning_brief.py:/opt/data/scripts/morning_brief.py:ro
     command: ["gateway", "run"]
     healthcheck:

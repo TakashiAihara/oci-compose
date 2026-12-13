@@ -1,14 +1,17 @@
 """朝の 1 通 (今日の予定 + 期日の近い kaneo タスク + 習慣の確認) を組んで stdout に出す。
 
-Hermes の cron に `--no-agent` で載せ、出力をそのまま #secretary に送る。LLM を通さないので、
-招待状の題のような第三者の文字列が Devin に入らない (kaneo home-infra#84 の判断キュー D-04)。
-取れなかった欄は黙って省かず「取れなかった」と書く。1 欄でも取れなければ exit 1 にして、
-Hermes の cron の失敗として残す。
+Hermes の cron に `--no-agent` で載せ、出力をそのまま #secretary に送る (kaneo home-infra#84 の
+判断キュー D-04)。Devin は承認なしの shell と鍵を持つので、第三者が書ける文字列を出さない: 予定の題は
+自分が作った予定のものだけを出し、他人からの招待は時刻だけにする。#secretary で本人が返信や引用を
+すると、送った本文が Devin に届くため (cron.mirror_delivery は既定で切れているが、引用は止められない)。
+取れなかった欄は黙って省かず「取れなかった」と書く。1 欄でも取れなければ exit 1 にする。Hermes v1.0.0
+の no_agent の cron は、exit 1 でも stdout を「script failed」の警告として同じ宛先に送る。
 
 読むもの (どれも /opt/data/secretary/ の下):
 - google.json: {"client_id", "client_secret", "refresh_token"}。scope は calendar.readonly だけ
 - habits.txt: 1 行 1 習慣。無ければ習慣の欄を出さない
-kaneo は env の KANEO_API_KEY_HERMES と KANEO_API_URL (内部 network の http://kaneo:5173) で読む。
+kaneo は .env の KANEO_API_KEY_HERMES で読む (no_agent の cron は .env を読み込んでから script を起こす)。
+宛先は kaneo CLI が env の KANEO_API_URL (compose で内部 network の http://kaneo:5173) から取る。
 
 `python3 morning_brief.py --self-test` で整形の検査だけを流す (外へは出ない)。
 """
@@ -49,12 +52,23 @@ def google_events(day):
         "singleEvents": "true", "orderBy": "startTime", "maxResults": "100",
     })
     events = []
-    for cal in http_json(api + "/users/me/calendarList", headers=auth).get("items", []):
+    for cal in paged(api + "/users/me/calendarList", "", auth):
         if not cal.get("selected"):
             continue
         cid = urllib.parse.quote(cal["id"], safe="")
-        events += http_json("%s/calendars/%s/events?%s" % (api, cid, q), headers=auth).get("items", [])
+        events += paged("%s/calendars/%s/events" % (api, cid), q, auth)
     return events
+
+
+def paged(url, query, auth):
+    items, token = [], None
+    while True:
+        q = query + ("&pageToken=" + urllib.parse.quote(token) if token else "")
+        page = http_json(url + ("?" + q if q else ""), headers=auth)
+        items += page.get("items", [])
+        token = page.get("nextPageToken")
+        if not token:
+            return items
 
 
 def kaneo_tasks():
@@ -69,27 +83,40 @@ def kaneo_tasks():
 def read_habits():
     try:
         with open(os.path.join(DIR, "habits.txt")) as f:
-            return [l.strip() for l in f if l.strip() and not l.startswith("#")]
+            lines = [l.strip() for l in f]
     except FileNotFoundError:
         return []
+    return [l for l in lines if l and not l.startswith("#")]
 
 
-def fmt_events(events):
-    rows = []
+def fmt_events(events, day):
+    rows, seen = [], set()
     for e in events:
-        if e.get("status") == "cancelled":
+        if e.get("status") == "cancelled" or e.get("eventType") == "workingLocation":
             continue
         me = next((a for a in e.get("attendees", []) if a.get("self")), None)
         if me and me.get("responseStatus") == "declined":
             continue
-        title = e.get("summary") or "(題なし)"
-        if "dateTime" in e.get("start", {}):
-            s = dt.datetime.fromisoformat(e["start"]["dateTime"]).astimezone(JST)
-            t = dt.datetime.fromisoformat(e["end"]["dateTime"]).astimezone(JST)
-            rows.append((1, s.strftime("%H:%M"), "%s-%s %s" % (s.strftime("%H:%M"), t.strftime("%H:%M"), title)))
+        # 同じ予定が複数のカレンダーに載ると 2 回返る
+        key = e.get("iCalUID") or e.get("id")
+        if key and key in seen:
+            continue
+        seen.add(key)
+        title = (e.get("summary") or "(題なし)") if e.get("organizer", {}).get("self") else "(他の人からの招待)"
+        start, end = e.get("start", {}), e.get("end", {})
+        if "dateTime" in start:
+            s = dt.datetime.fromisoformat(start["dateTime"]).astimezone(JST)
+            t = dt.datetime.fromisoformat(end["dateTime"]).astimezone(JST)
+            span = "%s-%s" % ("前日から" if s.date() < day else s.strftime("%H:%M"),
+                              "翌日まで" if t.date() > day else t.strftime("%H:%M"))
+            rows.append((1, s, "%s %s" % (span, title)))
         else:
-            rows.append((0, "", "終日 %s" % title))
-    return [r[2] for r in sorted(rows, key=lambda r: (r[0], r[1]))]
+            # 終日の予定はカレンダーの時刻帯で範囲を判定されるので、UTC のカレンダーの前日分も返る
+            if not dt.date.fromisoformat(start["date"]) <= day < dt.date.fromisoformat(end["date"]):
+                continue
+            rows.append((0, None, "終日 %s" % title))
+    rows.sort(key=lambda r: (r[0], r[1] or dt.datetime.min.replace(tzinfo=JST)))
+    return [r[2] for r in rows]
 
 
 def fmt_tasks(tasks, day):
@@ -97,13 +124,14 @@ def fmt_tasks(tasks, day):
     for t in tasks:
         if not t.get("dueDate"):
             continue
-        # kaneo の期日は日付だけを UTC の 0 時で持つので、日付として読む
-        due = dt.date.fromisoformat(t["dueDate"][:10])
+        # 2026-12-13 の実データ 42 件はすべて UTC の 0 時だった。0 時以外が来ても JST の日付で読む
+        due = dt.datetime.fromisoformat(t["dueDate"].replace("Z", "+00:00")).astimezone(JST).date()
         left = (due - day).days
         if left > DUE_AHEAD_DAYS:
             continue
         when = "期限切れ %d 日" % -left if left < 0 else ("今日" if left == 0 else "あと %d 日" % left)
-        rows.append((left, "[%s] %s (%s#%s)" % (when, t["title"], t.get("projectSlug") or t.get("projectName"), t["number"])))
+        proj = t.get("projectSlug") or t.get("projectName") or "?"
+        rows.append((left, "[%s] %s (%s#%s)" % (when, t["title"], proj, t["number"])))
     return [r[1] for r in sorted(rows, key=lambda r: r[0])]
 
 
@@ -119,61 +147,97 @@ def compose(day, events, tasks, habits, errors):
         lines.append("- 取れませんでした: " + errors["kaneo"])
     else:
         lines += ["- " + r for r in tasks] or ["- なし"]
-    if habits:
+    if "habits" in errors:
+        lines += ["", "■ 昨日の習慣", "- 取れませんでした: " + errors["habits"]]
+    elif habits:
         lines += ["", "■ 昨日の習慣 (この部屋で返事をください)"]
         lines += ["- %s はできましたか" % h for h in habits]
     return "\n".join(lines)
 
 
-def main(get_events=google_events, get_tasks=kaneo_tasks, out=print):
+def main(get_events=google_events, get_tasks=kaneo_tasks, get_habits=read_habits, out=print):
     day = dt.datetime.now(JST).date()
-    errors, events, tasks = {}, [], []
+    errors, events, tasks, habits = {}, [], [], []
     try:
-        events = fmt_events(get_events(day))
+        events = fmt_events(get_events(day), day)
     except Exception as e:
         errors["calendar"] = "%s: %s" % (type(e).__name__, str(e)[:200])
     try:
         tasks = fmt_tasks(get_tasks(), day)
     except Exception as e:
         errors["kaneo"] = "%s: %s" % (type(e).__name__, str(e)[:200])
-    out(compose(day, events, tasks, read_habits(), errors))
+    try:
+        habits = get_habits()
+    except Exception as e:
+        errors["habits"] = "%s: %s" % (type(e).__name__, str(e)[:200])
+    out(compose(day, events, tasks, habits, errors))
     return 1 if errors else 0
 
 
 def self_test():
     day = dt.date(2026, 12, 14)
+    mine = {"self": True}
     ev = fmt_events([
-        {"summary": "B", "start": {"dateTime": "2026-12-14T10:00:00+09:00"}, "end": {"dateTime": "2026-12-14T11:00:00+09:00"}},
-        {"summary": "declined", "attendees": [{"self": True, "responseStatus": "declined"}],
+        {"summary": "B", "organizer": mine, "start": {"dateTime": "2026-12-14T10:00:00+09:00"}, "end": {"dateTime": "2026-12-14T11:00:00+09:00"}},
+        {"summary": "declined", "organizer": mine, "attendees": [{"self": True, "responseStatus": "declined"}],
          "start": {"dateTime": "2026-12-14T08:00:00+09:00"}, "end": {"dateTime": "2026-12-14T09:00:00+09:00"}},
-        {"summary": "A", "start": {"dateTime": "2026-12-14T00:30:00Z"}, "end": {"dateTime": "2026-12-14T01:00:00Z"}},
-        {"summary": "allday", "start": {"date": "2026-12-14"}, "end": {"date": "2026-12-15"}},
-        {"summary": "gone", "status": "cancelled", "start": {"date": "2026-12-14"}},
-    ])
-    assert ev == ["終日 allday", "09:30-10:00 A", "10:00-11:00 B"], ev
+        {"summary": "other-declined", "organizer": mine, "attendees": [{"email": "x", "responseStatus": "declined"}],
+         "start": {"dateTime": "2026-12-14T12:00:00+09:00"}, "end": {"dateTime": "2026-12-14T13:00:00+09:00"}},
+        {"summary": "A", "organizer": mine, "start": {"dateTime": "2026-12-14T00:30:00Z"}, "end": {"dateTime": "2026-12-14T01:00:00Z"}},
+        {"summary": "allday", "organizer": mine, "start": {"date": "2026-12-14"}, "end": {"date": "2026-12-15"}},
+        {"summary": "yesterday-utc", "organizer": mine, "start": {"date": "2026-12-13"}, "end": {"date": "2026-12-14"}},
+        {"summary": "gone", "organizer": mine, "status": "cancelled", "start": {"date": "2026-12-14"}, "end": {"date": "2026-12-15"}},
+        {"summary": "wl", "organizer": mine, "eventType": "workingLocation", "start": {"date": "2026-12-14"}, "end": {"date": "2026-12-15"}},
+        {"summary": "INJECT", "organizer": {"email": "y"}, "start": {"dateTime": "2026-12-14T15:00:00+09:00"}, "end": {"dateTime": "2026-12-14T16:00:00+09:00"}},
+        {"summary": "night", "organizer": mine, "iCalUID": "n", "start": {"dateTime": "2026-12-13T23:00:00+09:00"}, "end": {"dateTime": "2026-12-14T01:00:00+09:00"}},
+        {"summary": "night", "organizer": mine, "iCalUID": "n", "start": {"dateTime": "2026-12-13T23:00:00+09:00"}, "end": {"dateTime": "2026-12-14T01:00:00+09:00"}},
+        {"summary": "late", "organizer": mine, "start": {"dateTime": "2026-12-14T23:00:00+09:00"}, "end": {"dateTime": "2026-12-15T01:00:00+09:00"}},
+    ], day)
+    assert ev == ["終日 allday", "前日から-01:00 night", "09:30-10:00 A", "10:00-11:00 B",
+                  "12:00-13:00 other-declined", "15:00-16:00 (他の人からの招待)", "23:00-翌日まで late"], ev
     tk = fmt_tasks([
         {"title": "far", "number": 1, "projectSlug": "p", "dueDate": "2026-12-18T00:00:00.000Z"},
         {"title": "edge", "number": 2, "projectSlug": "p", "dueDate": "2026-12-17T00:00:00.000Z"},
         {"title": "late", "number": 3, "projectSlug": "p", "dueDate": "2026-12-11T00:00:00.000Z"},
         {"title": "none", "number": 4, "projectSlug": "p", "dueDate": None},
-        {"title": "today", "number": 5, "projectSlug": "p", "dueDate": "2026-12-14T00:00:00.000Z"},
+        {"title": "jst", "number": 5, "projectName": "n", "dueDate": "2026-12-13T15:00:00.000Z"},
+        {"title": "soon", "number": 6, "dueDate": "2026-12-15T00:00:00.000Z"},
+        {"title": "later", "number": 7, "projectSlug": "p", "dueDate": "2026-12-12T00:00:00.000Z"},
     ], day)
-    assert tk == ["[期限切れ 3 日] late (p#3)", "[今日] today (p#5)", "[あと 3 日] edge (p#2)"], tk
-    msg = compose(day, ev, tk, ["運動"], {"kaneo": "x"})
-    assert msg.startswith("おはようございます。12/14 (月) の予定です。"), msg
-    assert "- 取れませんでした: x" in msg and "- 運動 はできましたか" in msg and "09:30-10:00 A" in msg, msg
-    assert "昨日の習慣" not in compose(day, [], [], [], {}), "habits section without habits"
-    assert "- なし" in compose(day, [], [], [], {})
+    assert tk == ["[期限切れ 3 日] late (p#3)", "[期限切れ 2 日] later (p#7)", "[今日] jst (n#5)",
+                  "[あと 1 日] soon (?#6)", "[あと 3 日] edge (p#2)"], tk
+
+    full = compose(day, ["E"], ["T"], ["運動"], {})
+    assert full == "\n".join(["おはようございます。12/14 (月) の予定です。", "", "■ 今日の予定", "- E", "",
+                              "■ 期日の近いタスク (期限切れと 3 日先まで)", "- T", "",
+                              "■ 昨日の習慣 (この部屋で返事をください)", "- 運動 はできましたか"]), full
+    empty = compose(day, [], [], [], {})
+    assert empty.count("- なし") == 2 and "昨日の習慣" not in empty, empty
+    bad = compose(day, ["E"], ["T"], ["運動"], {"kaneo": "x", "habits": "y"})
+    assert "■ 期日の近いタスク (期限切れと 3 日先まで)\n- 取れませんでした: x" in bad and "- T" not in bad, bad
+    assert "■ 昨日の習慣\n- 取れませんでした: y" in bad and "運動" not in bad and "- E" in bad, bad
 
     def broken(*_):
         raise OSError("down")
 
     got = []
-    assert main(broken, lambda: [], got.append) == 1 and "取れませんでした: OSError: down" in got[0], got
-    assert main(lambda d: [], lambda: [], got.append) == 0
+    assert main(broken, lambda: [], lambda: [], got.append) == 1 and "今日の予定\n- 取れませんでした: OSError: down" in got[-1], got
+    assert main(lambda d: [], broken, lambda: [], got.append) == 1 and "3 日先まで)\n- 取れませんでした: OSError: down" in got[-1], got
+    assert main(lambda d: [], lambda: [], broken, got.append) == 1 and "昨日の習慣\n- 取れませんでした: OSError: down" in got[-1], got
+    one = [{"summary": "M", "organizer": mine, "start": {"dateTime": "%sT09:00:00+09:00" % dt.datetime.now(JST).date()},
+            "end": {"dateTime": "%sT10:00:00+09:00" % dt.datetime.now(JST).date()}}]
+    assert main(lambda d: one, lambda: [], lambda: ["h"], got.append) == 0 and "- 09:00-10:00 M" in got[-1] and "- h はできましたか" in got[-1], got
+
+    global DIR
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        DIR = d
+        assert read_habits() == [], "missing habits.txt is not empty"
+        with open(os.path.join(d, "habits.txt"), "w") as f:
+            f.write("運動\n\n# 休止中\n  # 字下げのコメント\n  英語  \n")
+        assert read_habits() == ["運動", "英語"], read_habits()
     print("self-test ok")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(self_test() if sys.argv[1:] == ["--self-test"] else main())
