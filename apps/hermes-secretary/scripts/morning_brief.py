@@ -52,11 +52,13 @@ def google_events(day):
         "singleEvents": "true", "orderBy": "startTime", "maxResults": "100",
     })
     events = []
-    for cal in paged(api + "/users/me/calendarList", "", auth):
-        if not cal.get("selected"):
-            continue
+    cals = [c for c in paged(api + "/users/me/calendarList", "", auth) if c.get("selected")]
+    # 重複を落とすとき自分のカレンダーの写しを残すため、primary を先に読む
+    for cal in sorted(cals, key=lambda c: not c.get("primary")):
         cid = urllib.parse.quote(cal["id"], safe="")
-        events += paged("%s/calendars/%s/events" % (api, cid), q, auth)
+        for e in paged("%s/calendars/%s/events" % (api, cid), q, auth):
+            e["_primary"] = bool(cal.get("primary"))
+            events.append(e)
     return events
 
 
@@ -102,7 +104,10 @@ def fmt_events(events, day):
         if key and key in seen:
             continue
         seen.add(key)
-        title = (e.get("summary") or "(題なし)") if e.get("organizer", {}).get("self") else "(他の人からの招待)"
+        # organizer.self / creator.self は「この写しが載っているカレンダー」を指すので、本人を指すのは
+        # primary の写しのときだけ。共有・購読のカレンダーの予定は第三者が書けるので題を出さない
+        own = e.get("_primary") and e.get("organizer", {}).get("self") and e.get("creator", {}).get("self")
+        title = (e.get("summary") or "(題なし)") if own else "(他の人の予定)"
         start, end = e.get("start", {}), e.get("end", {})
         if "dateTime" in start:
             s = dt.datetime.fromisoformat(start["dateTime"]).astimezone(JST)
@@ -177,24 +182,29 @@ def main(get_events=google_events, get_tasks=kaneo_tasks, get_habits=read_habits
 def self_test():
     day = dt.date(2026, 12, 14)
     mine = {"self": True}
+    OWN = {"organizer": mine, "creator": mine, "_primary": True}
     ev = fmt_events([
-        {"summary": "B", "organizer": mine, "start": {"dateTime": "2026-12-14T10:00:00+09:00"}, "end": {"dateTime": "2026-12-14T11:00:00+09:00"}},
-        {"summary": "declined", "organizer": mine, "attendees": [{"self": True, "responseStatus": "declined"}],
+        {"summary": "B", **OWN, "start": {"dateTime": "2026-12-14T10:00:00+09:00"}, "end": {"dateTime": "2026-12-14T11:00:00+09:00"}},
+        {"summary": "declined", **OWN, "attendees": [{"self": True, "responseStatus": "declined"}],
          "start": {"dateTime": "2026-12-14T08:00:00+09:00"}, "end": {"dateTime": "2026-12-14T09:00:00+09:00"}},
-        {"summary": "other-declined", "organizer": mine, "attendees": [{"email": "x", "responseStatus": "declined"}],
+        {"summary": "other-declined", **OWN, "attendees": [{"email": "x", "responseStatus": "declined"}],
          "start": {"dateTime": "2026-12-14T12:00:00+09:00"}, "end": {"dateTime": "2026-12-14T13:00:00+09:00"}},
-        {"summary": "A", "organizer": mine, "start": {"dateTime": "2026-12-14T00:30:00Z"}, "end": {"dateTime": "2026-12-14T01:00:00Z"}},
-        {"summary": "allday", "organizer": mine, "start": {"date": "2026-12-14"}, "end": {"date": "2026-12-15"}},
-        {"summary": "yesterday-utc", "organizer": mine, "start": {"date": "2026-12-13"}, "end": {"date": "2026-12-14"}},
-        {"summary": "gone", "organizer": mine, "status": "cancelled", "start": {"date": "2026-12-14"}, "end": {"date": "2026-12-15"}},
-        {"summary": "wl", "organizer": mine, "eventType": "workingLocation", "start": {"date": "2026-12-14"}, "end": {"date": "2026-12-15"}},
-        {"summary": "INJECT", "organizer": {"email": "y"}, "start": {"dateTime": "2026-12-14T15:00:00+09:00"}, "end": {"dateTime": "2026-12-14T16:00:00+09:00"}},
-        {"summary": "night", "organizer": mine, "iCalUID": "n", "start": {"dateTime": "2026-12-13T23:00:00+09:00"}, "end": {"dateTime": "2026-12-14T01:00:00+09:00"}},
-        {"summary": "night", "organizer": mine, "iCalUID": "n", "start": {"dateTime": "2026-12-13T23:00:00+09:00"}, "end": {"dateTime": "2026-12-14T01:00:00+09:00"}},
-        {"summary": "late", "organizer": mine, "start": {"dateTime": "2026-12-14T23:00:00+09:00"}, "end": {"dateTime": "2026-12-15T01:00:00+09:00"}},
+        {"summary": "A", **OWN, "start": {"dateTime": "2026-12-14T00:30:00Z"}, "end": {"dateTime": "2026-12-14T01:00:00Z"}},
+        {"summary": "allday", **OWN, "start": {"date": "2026-12-14"}, "end": {"date": "2026-12-15"}},
+        {"summary": "yesterday-utc", **OWN, "start": {"date": "2026-12-13"}, "end": {"date": "2026-12-14"}},
+        {"summary": "gone", **OWN, "status": "cancelled", "start": {"date": "2026-12-14"}, "end": {"date": "2026-12-15"}},
+        {"summary": "wl", **OWN, "eventType": "workingLocation", "start": {"date": "2026-12-14"}, "end": {"date": "2026-12-15"}},
+        {"summary": "INJECT", "organizer": {"email": "y"}, "creator": {"email": "y"}, "_primary": True, "start": {"dateTime": "2026-12-14T15:00:00+09:00"}, "end": {"dateTime": "2026-12-14T16:00:00+09:00"}},
+        {"summary": "SHARED", **OWN, "creator": mine, "_primary": False, "start": {"dateTime": "2026-12-14T17:00:00+09:00"}, "end": {"dateTime": "2026-12-14T18:00:00+09:00"}},
+        {"summary": "WRITER", **OWN, "creator": {"email": "z"}, "_primary": True, "start": {"dateTime": "2026-12-14T19:00:00+09:00"}, "end": {"dateTime": "2026-12-14T20:00:00+09:00"}},
+        {"summary": "ORG", **OWN, "organizer": {"email": "o"}, "start": {"dateTime": "2026-12-14T20:00:00+09:00"}, "end": {"dateTime": "2026-12-14T21:00:00+09:00"}},
+        {"summary": "night", **OWN, "iCalUID": "n", "start": {"dateTime": "2026-12-13T23:00:00+09:00"}, "end": {"dateTime": "2026-12-14T01:00:00+09:00"}},
+        {"summary": "night", **OWN, "iCalUID": "n", "start": {"dateTime": "2026-12-13T23:00:00+09:00"}, "end": {"dateTime": "2026-12-14T01:00:00+09:00"}},
+        {"summary": "late", **OWN, "start": {"dateTime": "2026-12-14T23:00:00+09:00"}, "end": {"dateTime": "2026-12-15T01:00:00+09:00"}},
     ], day)
     assert ev == ["終日 allday", "前日から-01:00 night", "09:30-10:00 A", "10:00-11:00 B",
-                  "12:00-13:00 other-declined", "15:00-16:00 (他の人からの招待)", "23:00-翌日まで late"], ev
+                  "12:00-13:00 other-declined", "15:00-16:00 (他の人の予定)",
+                  "17:00-18:00 (他の人の予定)", "19:00-20:00 (他の人の予定)", "20:00-21:00 (他の人の予定)", "23:00-翌日まで late"], ev
     tk = fmt_tasks([
         {"title": "far", "number": 1, "projectSlug": "p", "dueDate": "2026-12-18T00:00:00.000Z"},
         {"title": "edge", "number": 2, "projectSlug": "p", "dueDate": "2026-12-17T00:00:00.000Z"},
@@ -224,7 +234,7 @@ def self_test():
     assert main(broken, lambda: [], lambda: [], got.append) == 1 and "今日の予定\n- 取れませんでした: OSError: down" in got[-1], got
     assert main(lambda d: [], broken, lambda: [], got.append) == 1 and "3 日先まで)\n- 取れませんでした: OSError: down" in got[-1], got
     assert main(lambda d: [], lambda: [], broken, got.append) == 1 and "昨日の習慣\n- 取れませんでした: OSError: down" in got[-1], got
-    one = [{"summary": "M", "organizer": mine, "start": {"dateTime": "%sT09:00:00+09:00" % dt.datetime.now(JST).date()},
+    one = [{"summary": "M", **OWN, "start": {"dateTime": "%sT09:00:00+09:00" % dt.datetime.now(JST).date()},
             "end": {"dateTime": "%sT10:00:00+09:00" % dt.datetime.now(JST).date()}}]
     assert main(lambda d: one, lambda: [], lambda: ["h"], got.append) == 0 and "- 09:00-10:00 M" in got[-1] and "- h はできましたか" in got[-1], got
 
