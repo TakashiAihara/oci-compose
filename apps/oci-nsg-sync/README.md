@@ -16,7 +16,7 @@ oi1 上で 1 分間隔の cron で動き、 `aihara.online` apex の DNS A レ�
        └─ oci network nsg-security-rule update で全 rule の source を <new IP>/32 に一括上書き
 ```
 
-`nsg-home-only` には `MANAGED_RULES` の外の rule もある (443/tcp を Anthropic の 2 範囲に開けた rule。`infra/coolify-proxy/README.md`)。sync.sh は port が合う最初の rule を書き換えるので、`MANAGED_RULES` に `443/tcp` を足すとその rule を自宅 IP で上書きする。
+sync.sh が書き換えるのは、port が合い、description が空 (bootstrap の dummy) か `managed by oci-nsg-sync` で始まる rule だけ。`nsg-home-only` には他の description を持つ rule (443/tcp を Anthropic の 2 範囲に開けた rule。`infra/coolify-proxy/README.md`) もあり、それには触れない。
 
 OCI API 認証は **instance principal** を使うので、 oi1 に API key を置く必要はない (metadata service `169.254.169.254` 経由で動的に認証情報を取得)。
 

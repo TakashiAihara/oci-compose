@@ -1,7 +1,10 @@
 # Requests from Anthropic's outbound ranges (Claude custom connectors, used from Claude Duet)
-# may reach only the MCP and OAuth paths listed here; everything else they ask for is 403.
+# may reach only the MCP and OAuth paths listed here; everything else they ask for is 403,
+# except Traefik's own /ping and ACME challenge on port 80, which outrank every router.
 # The ranges are Anthropic's published outbound addresses (platform docs, api/ip-addresses)
-# and are shared by every Anthropic customer, so each allowed path still needs its own auth.
+# and are shared by every Anthropic customer. Of the allowed paths, the OAuth metadata,
+# client registration and token endpoints answer anyone by design; data is reached only with
+# a token a signed-in Outline user granted, or with kaneo-mcp's bearer token.
 #
 # Deployed by copying this file to /data/coolify/proxy/dynamic/ on oi1 (the file provider
 # watches the directory). The NSG ingress that lets these ranges reach 443 is described in
@@ -9,7 +12,10 @@
 #
 # ClientIP matches the TCP peer address, not X-Forwarded-For, and Docker's DNAT keeps the
 # peer address (Traefik sees 192.168.0.x for home clients), so the match cannot be spoofed
-# with a header.
+# with a header. That stops holding if an entrypoint enables proxyProtocol.
+#
+# If this file fails to load, the deny routers go with it and the ranges reach every app:
+# check `docker logs coolify-proxy` for ERR after each edit.
 http:
   middlewares:
     anthropic-deny:
@@ -52,7 +58,7 @@ http:
     # Outline's MCP takes OAuth with dynamic client registration. /oauth/authorize is left
     # out: the sign-in page opens in the user's browser, which reaches Outline from home.
     anthropic-outline-mcp:
-      rule: "(ClientIP(`160.79.104.0/21`) || ClientIP(`153.61.208.0/20`)) && Host(`outline.takashiaihara.site`) && (Path(`/mcp`) || PathPrefix(`/.well-known/oauth-`) || Path(`/oauth/token`) || Path(`/oauth/register`) || Path(`/oauth/revoke`))"
+      rule: "(ClientIP(`160.79.104.0/21`) || ClientIP(`153.61.208.0/20`)) && Host(`outline.takashiaihara.site`) && (Path(`/mcp`) || Path(`/.well-known/oauth-authorization-server`) || Path(`/.well-known/oauth-protected-resource`) || Path(`/.well-known/oauth-protected-resource/mcp`) || Path(`/oauth/token`) || Path(`/oauth/register`) || Path(`/oauth/revoke`))"
       priority: 200000
       entryPoints:
         - https

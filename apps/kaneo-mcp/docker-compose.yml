@@ -10,10 +10,16 @@ services:
     restart: unless-stopped
     expose:
       - "8080"
+    # Needs Coolify's "Connect to predefined network" (connect_to_docker_network) on, so that
+    # coolify-proxy reaches this container as kaneo-mcp:8080.
+    #
+    # kaneo-cli sends the API key only over https or to a loopback address, so Kaneo is called
+    # by its public name. oi1 cannot reach its own public IP (no NAT hairpin); the name is
+    # pinned to the Docker host, where coolify-proxy publishes 443 with the wildcard cert.
+    extra_hosts:
+      - "kaneo.takashiaihara.site:host-gateway"
     environment:
-      # oi1 cannot reach its own public name (no NAT hairpin), so Kaneo is called over the
-      # coolify network
-      KANEO_API_URL: http://kaneo:5173
+      KANEO_API_URL: https://kaneo.takashiaihara.site
       # API key of the Kaneo user kept for Claude Duet: writes are made as that user, and it
       # sees only the workspaces that user is a member of
       KANEO_API_KEY: ${KANEO_API_KEY:?set via Coolify env}
