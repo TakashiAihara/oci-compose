@@ -4,8 +4,9 @@ Hermes の cron に `--no-agent` で載せ、出力を LLM に通さずそのま
 Devin は承認なしの shell と鍵を持つので、第三者が書ける文字列を出さない: 予定の題は
 自分が作った予定のものだけを出し、他人からの招待は時刻だけにする。#secretary で本人が返信や引用を
 すると、送った本文が Devin に届くため (cron.mirror_delivery は既定で切れているが、引用は止められない)。
-取れなかった欄は黙って省かず「取れなかった」と書く。1 欄でも取れなければ exit 1 にする。Hermes v1.0.0
-の no_agent の cron は、exit 1 でも stdout を「script failed」の警告として同じ宛先に送る。
+取れなかった欄は黙って省かず「取れなかった」と書き、exit 0 で全文を送る。Hermes v1.0.0 の no_agent の
+cron は、exit 1 だと stdout を 180 字に切り詰めた失敗の通知に置き換える (cron/scheduler.py の
+_summarize_cron_failure_for_delivery) ので、取れた欄まで届かなくなる。
 
 読むもの (どれも /opt/data/secretary/ の下):
 - google.json: {"client_id", "client_secret", "refresh_token"}。scope は calendar.readonly だけ
@@ -106,7 +107,9 @@ def fmt_events(events, day):
         seen.add(key)
         # organizer.self / creator.self は「この写しが載っているカレンダー」を指すので、本人を指すのは
         # primary の写しのときだけ。共有・購読のカレンダーの予定は第三者が書けるので題を出さない
-        own = e.get("_primary") and e.get("organizer", {}).get("self") and e.get("creator", {}).get("self")
+        # guestsCanModify の予定は参加者が題を書き換えられる
+        own = (e.get("_primary") and e.get("organizer", {}).get("self") and e.get("creator", {}).get("self")
+               and not e.get("guestsCanModify"))
         title = (e.get("summary") or "(題なし)") if own else "(他の人の予定)"
         start, end = e.get("start", {}), e.get("end", {})
         if "dateTime" in start:
@@ -176,7 +179,7 @@ def main(get_events=google_events, get_tasks=kaneo_tasks, get_habits=read_habits
     except Exception as e:
         errors["habits"] = "%s: %s" % (type(e).__name__, str(e)[:200])
     out(compose(day, events, tasks, habits, errors))
-    return 1 if errors else 0
+    return 0
 
 
 def self_test():
@@ -198,13 +201,14 @@ def self_test():
         {"summary": "SHARED", **OWN, "creator": mine, "_primary": False, "start": {"dateTime": "2026-12-14T17:00:00+09:00"}, "end": {"dateTime": "2026-12-14T18:00:00+09:00"}},
         {"summary": "WRITER", **OWN, "creator": {"email": "z"}, "_primary": True, "start": {"dateTime": "2026-12-14T19:00:00+09:00"}, "end": {"dateTime": "2026-12-14T20:00:00+09:00"}},
         {"summary": "ORG", **OWN, "organizer": {"email": "o"}, "start": {"dateTime": "2026-12-14T20:00:00+09:00"}, "end": {"dateTime": "2026-12-14T21:00:00+09:00"}},
+        {"summary": "GUESTS", **OWN, "guestsCanModify": True, "start": {"dateTime": "2026-12-14T21:00:00+09:00"}, "end": {"dateTime": "2026-12-14T22:00:00+09:00"}},
         {"summary": "night", **OWN, "iCalUID": "n", "start": {"dateTime": "2026-12-13T23:00:00+09:00"}, "end": {"dateTime": "2026-12-14T01:00:00+09:00"}},
         {"summary": "night", **OWN, "iCalUID": "n", "start": {"dateTime": "2026-12-13T23:00:00+09:00"}, "end": {"dateTime": "2026-12-14T01:00:00+09:00"}},
         {"summary": "late", **OWN, "start": {"dateTime": "2026-12-14T23:00:00+09:00"}, "end": {"dateTime": "2026-12-15T01:00:00+09:00"}},
     ], day)
     assert ev == ["終日 allday", "前日から-01:00 night", "09:30-10:00 A", "10:00-11:00 B",
                   "12:00-13:00 other-declined", "15:00-16:00 (他の人の予定)",
-                  "17:00-18:00 (他の人の予定)", "19:00-20:00 (他の人の予定)", "20:00-21:00 (他の人の予定)", "23:00-翌日まで late"], ev
+                  "17:00-18:00 (他の人の予定)", "19:00-20:00 (他の人の予定)", "20:00-21:00 (他の人の予定)", "21:00-22:00 (他の人の予定)", "23:00-翌日まで late"], ev
     tk = fmt_tasks([
         {"title": "far", "number": 1, "projectSlug": "p", "dueDate": "2026-12-18T00:00:00.000Z"},
         {"title": "edge", "number": 2, "projectSlug": "p", "dueDate": "2026-12-17T00:00:00.000Z"},
@@ -231,9 +235,9 @@ def self_test():
         raise OSError("down")
 
     got = []
-    assert main(broken, lambda: [], lambda: [], got.append) == 1 and "今日の予定\n- 取れませんでした: OSError: down" in got[-1], got
-    assert main(lambda d: [], broken, lambda: [], got.append) == 1 and "3 日先まで)\n- 取れませんでした: OSError: down" in got[-1], got
-    assert main(lambda d: [], lambda: [], broken, got.append) == 1 and "昨日の習慣\n- 取れませんでした: OSError: down" in got[-1], got
+    assert main(broken, lambda: [], lambda: [], got.append) == 0 and "今日の予定\n- 取れませんでした: OSError: down" in got[-1], got
+    assert main(lambda d: [], broken, lambda: [], got.append) == 0 and "3 日先まで)\n- 取れませんでした: OSError: down" in got[-1], got
+    assert main(lambda d: [], lambda: [], broken, got.append) == 0 and "昨日の習慣\n- 取れませんでした: OSError: down" in got[-1], got
     one = [{"summary": "M", **OWN, "start": {"dateTime": "%sT09:00:00+09:00" % dt.datetime.now(JST).date()},
             "end": {"dateTime": "%sT10:00:00+09:00" % dt.datetime.now(JST).date()}}]
     assert main(lambda d: one, lambda: [], lambda: ["h"], got.append) == 0 and "- 09:00-10:00 M" in got[-1] and "- h はできましたか" in got[-1], got
