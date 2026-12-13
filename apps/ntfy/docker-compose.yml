@@ -32,6 +32,7 @@ services:
       - ntfy-attachments:/var/lib/ntfy/attachments
     networks:
       - default
+      - hermes-devin-tools
       # coolify network に入らない apps/hermes-oauth から healthcheck の通知を受けるため
       - hermes-alerts
 
@@ -41,5 +42,9 @@ volumes:
   ntfy-attachments:
 
 networks:
+  # apps/hermes-devin から届くようにする専用 network (中身は hermes-devin と、Devin に渡すサービスだけ)。
+  # 作成は oi1 で 1 回: sudo docker network create hermes-devin-tools
+  hermes-devin-tools:
+    external: true
   hermes-alerts:
     external: true

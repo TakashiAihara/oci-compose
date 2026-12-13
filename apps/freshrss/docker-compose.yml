@@ -28,6 +28,9 @@ services:
     volumes:
       - freshrss-data:/var/www/FreshRSS/data
       - freshrss-extensions:/var/www/FreshRSS/extensions
+    networks:
+      - default
+      - hermes-devin-tools
     healthcheck:
       test: ["CMD", "cli/health.php"]
       timeout: 10s
@@ -38,3 +41,9 @@ services:
 volumes:
   freshrss-data:
   freshrss-extensions:
+
+networks:
+  # apps/hermes-devin から届くようにする専用 network (中身は hermes-devin と、Devin に渡すサービスだけ)。
+  # 作成は oi1 で 1 回: sudo docker network create hermes-devin-tools
+  hermes-devin-tools:
+    external: true

@@ -62,6 +62,7 @@ services:
       - outline-data:/var/lib/outline/data
     networks:
       - default
+      - hermes-devin-tools
       # coolify network に入らない apps/hermes-oauth から API を叩かせるため (http://outline:3000)
       - hermes-outline
     healthcheck:
@@ -77,5 +78,9 @@ volumes:
   outline-data:
 
 networks:
+  # apps/hermes-devin から届くようにする専用 network (中身は hermes-devin と、Devin に渡すサービスだけ)。
+  # 作成は oi1 で 1 回: sudo docker network create hermes-devin-tools
+  hermes-devin-tools:
+    external: true
   hermes-outline:
     external: true

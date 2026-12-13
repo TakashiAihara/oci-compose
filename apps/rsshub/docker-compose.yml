@@ -26,6 +26,9 @@ services:
       TWITTER_AUTH_TOKEN: ${TWITTER_AUTH_TOKEN:?set via Coolify env}
     depends_on:
       - rsshub-redis
+    networks:
+      - default
+      - hermes-devin-tools
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:1200/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 60s
@@ -42,3 +45,9 @@ services:
     image: redis:alpine
     restart: unless-stopped
     command: ["redis-server", "--save", "", "--appendonly", "no"]
+
+networks:
+  # apps/hermes-devin から届くようにする専用 network (中身は hermes-devin と、Devin に渡すサービスだけ)。
+  # 作成は oi1 で 1 回: sudo docker network create hermes-devin-tools
+  hermes-devin-tools:
+    external: true
