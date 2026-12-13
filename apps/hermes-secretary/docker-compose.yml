@@ -1,0 +1,37 @@
+# 秘書のインスタンス (kaneo home-infra#84)。カレンダーと kaneo を読む鍵を持つので、第三者の文章
+# (ニュース・X) を読む役は持たせない (それは鍵の無い別インスタンス)。モデルは hermes-devin-acp の Devin で、
+# plugin が Devin の shell を承認なしで動かすため、鍵は読み取り専用のものだけを置く。
+# network は hermes-devin と同じ考えで、tuwunel とだけ繋がる専用の hermes-secretary-matrix に置く。
+# healthcheck は docker の health だけで、ntfy には通知しない (通知の token を Devin から読める所に置かない)。
+services:
+  hermes-secretary:
+    # plugin は Hermes v0.23.2 以上を要する。:latest は oi1 で古い版 (v0.22.1) のまま残るので版で指す
+    image: nousresearch/hermes-agent:v1.0.0
+    restart: unless-stopped
+    environment:
+      HERMES_INSTANCE: hermes-secretary
+    volumes:
+      - hermes-secretary-data:/opt/data
+      - ./healthcheck.py:/opt/healthcheck.py:ro
+    command: ["gateway", "run"]
+    healthcheck:
+      test: ["CMD", "python3", "/opt/healthcheck.py"]
+      interval: 60s
+      timeout: 20s
+      retries: 2
+      start_period: 15m
+    networks:
+      - default
+      - hermes-secretary-matrix
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+
+volumes:
+  hermes-secretary-data:
+
+networks:
+  # 作成は oi1 で 1 回: sudo docker network create hermes-secretary-matrix (tuwunel 側は apps/matrix)
+  hermes-secretary-matrix:
+    external: true
