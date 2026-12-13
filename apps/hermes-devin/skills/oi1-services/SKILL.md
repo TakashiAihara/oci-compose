@@ -8,7 +8,7 @@ metadata:
 ---
 # oi1 services
 
-This instance runs on oi1 and can reach a few of the owner's services over a private network. Nothing else on oi1 is reachable, and there are no other keys. The CLIs are in `~/.local/bin`; the settings come from the environment (`/opt/data/.env`).
+This instance runs on oi1 and can reach a few of the owner's services over a private network: the ones below, plus the Matrix server it chats through. Other services on oi1 are not on its networks, and there are no keys for anything else. The CLIs are in `~/.local/bin`; the settings come from the environment (`/opt/data/.env`).
 
 ## FreshRSS (the owner's feed reader, user `takashi`)
 
