@@ -29,7 +29,7 @@ ssh oi1 'sudo rm /data/coolify/proxy/dynamic/anthropic-connectors.yaml'
 
 ### NSG
 
-The ranges reach 443 through two ingress rules in `nsg-home-only` (TCP 443, sources `160.79.104.0/21` and `153.61.208.0/20`, description `Anthropic outbound (Claude custom connectors); not managed by oci-nsg-sync`). `apps/oci-nsg-sync` rewrites only rules whose description is empty or its own, so it leaves these alone even if `443/tcp` is in its `MANAGED_RULES`.
+The ranges reach 443 through two ingress rules in `nsg-home-only` (TCP 443, sources `160.79.104.0/21` and `153.61.208.0/20`, description `Anthropic outbound (Claude custom connectors); not managed by oci-nsg-sync`). `apps/oci-nsg-sync` rewrites only rules whose description is empty or its own, so it leaves these alone. Keep `443/tcp` out of its `MANAGED_RULES` (`22/tcp,51820/udp` on oi1): with no rule of its own on 443, sync.sh exits 1 every minute and stops updating the 22 and 51820 rules too.
 
 Before the NSG rules are added, the Traefik file has to be in place, or the ranges reach every app.
 
@@ -38,7 +38,7 @@ Before the NSG rules are added, the Traefik file has to be in place, or the rang
 With the real file in place, copy it with the two ranges replaced by your own address and the routers, the middleware and the Outline service renamed, and request the hosts from that address. Every host answers 403 except the allowed paths. Both ranges become the same address, so this does not catch a typo in one of them:
 
 ```bash
-sed -e 's#160\.79\.104\.0/21#192.168.0.151/32#g; s#153\.61\.208\.0/20#192.168.0.151/32#g; s/anthropic-/t-anthropic-/g; s/^    kaneo-mcp:/    t-kaneo-mcp:/' \
+sed -e 's#160\.79\.104\.0/21#192.168.0.151/32#g; s#153\.61\.208\.0/20#192.168.0.151/32#g; s/anthropic-/t-anthropic-/g; s/^    kaneo-mcp:/    t-kaneo-mcp:/; s/^      service: kaneo-mcp$/      service: t-kaneo-mcp/' \
   infra/coolify-proxy/dynamic/anthropic-connectors.yaml | ssh oi1 'sudo tee /data/coolify/proxy/dynamic/zz-test-anthropic.yaml >/dev/null'
 # ... requests from 192.168.0.151 ...
 ssh oi1 'sudo rm /data/coolify/proxy/dynamic/zz-test-anthropic.yaml'
