@@ -93,6 +93,7 @@ for entry in $(echo "$MANAGED_RULES" | tr ',' ' '); do
   EXISTING_RULE_ID=$(echo "$RULES_JSON" | jq -r \
     --arg port "$PORT" --arg proto "$PROTO" --arg opt "$OPT_KEY" \
     '.data[] | select(.protocol == $proto)
+     | select((.description // "") == "" or ((.description // "") | startswith("managed by oci-nsg-sync")))
      | select(.[$opt]["destination-port-range"]["min"] == ($port|tonumber))
      | select(.[$opt]["destination-port-range"]["max"] == ($port|tonumber))
      | .id' 2>/dev/null | head -n1)
