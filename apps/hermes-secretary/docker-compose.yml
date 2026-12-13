@@ -14,9 +14,13 @@ services:
       HERMES_INSTANCE: hermes-secretary
       # 朝の 1 通を JST の時刻で回す
       TZ: Asia/Tokyo
+      # 朝の 1 通の script が kaneo を内部 network で読む (oi1 は自分の公開名に届かない)
+      KANEO_API_URL: http://kaneo:5173
     volumes:
       - hermes-secretary-data:/opt/data
       - ./healthcheck.py:/opt/healthcheck.py:ro
+      # Hermes の cron は ~/.hermes/scripts/ の下の script しか取らないので、そこへ repo の版を重ねる
+      - ./scripts/morning_brief.py:/opt/data/scripts/morning_brief.py:ro
     command: ["gateway", "run"]
     healthcheck:
       test: ["CMD", "python3", "/opt/healthcheck.py"]
@@ -27,6 +31,7 @@ services:
     networks:
       - default
       - hermes-secretary-matrix
+      - hermes-secretary-kaneo
     deploy:
       resources:
         limits:
@@ -38,4 +43,7 @@ volumes:
 networks:
   # 作成は oi1 で 1 回: sudo docker network create hermes-secretary-matrix (tuwunel 側は apps/matrix)
   hermes-secretary-matrix:
+    external: true
+  # 作成は oi1 で 1 回: sudo docker network create hermes-secretary-kaneo (kaneo 側は apps/kaneo)
+  hermes-secretary-kaneo:
     external: true

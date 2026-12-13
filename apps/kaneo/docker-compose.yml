@@ -48,6 +48,7 @@ services:
     networks:
       - default
       - hermes-devin-tools
+      - hermes-secretary-kaneo
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:5173/api/health"]
       interval: 30s
@@ -62,4 +63,8 @@ networks:
   # apps/hermes-devin から届くようにする専用 network (中身は hermes-devin と、Devin に渡すサービスだけ)。
   # 作成は oi1 で 1 回: sudo docker network create hermes-devin-tools
   hermes-devin-tools:
+    external: true
+  # apps/hermes-secretary が朝の 1 通で kaneo を読むための専用 network (中身は秘書と kaneo だけ)。
+  # 作成は oi1 で 1 回: sudo docker network create hermes-secretary-kaneo
+  hermes-secretary-kaneo:
     external: true
