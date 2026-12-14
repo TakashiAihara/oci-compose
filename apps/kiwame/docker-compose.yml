@@ -5,7 +5,7 @@ services:
     expose:
       - "3000"
     environment:
-      KIWAKE_API_TOKEN: ${KIWAKE_API_TOKEN}
+      KIWAME_API_TOKEN: ${KIWAME_API_TOKEN}
       OUTLINE_WEB_URL: https://outline.takashiaihara.site
     volumes:
       - kiwame-data:/data
