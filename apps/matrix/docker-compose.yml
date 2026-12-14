@@ -27,7 +27,6 @@ services:
       - default
       - hermes-matrix
       - hermes-devin-matrix
-      - hermes-secretary-matrix
     labels:
       - "traefik.http.services.tuwunel.loadbalancer.server.port=6167"
     ulimits:
@@ -51,8 +50,4 @@ networks:
   # apps/hermes-devin は承認なしの shell (Devin) を持つので、hermes-claude も居る hermes-matrix には入れず
   # tuwunel とだけ繋ぐ。作成は oi1 で 1 回: sudo docker network create hermes-devin-matrix
   hermes-devin-matrix:
-    external: true
-  # apps/hermes-secretary も承認なしの shell (Devin) を持ち、加えてカレンダーと kaneo の鍵を持つので専用にする。
-  # 作成は oi1 で 1 回: sudo docker network create hermes-secretary-matrix
-  hermes-secretary-matrix:
     external: true
