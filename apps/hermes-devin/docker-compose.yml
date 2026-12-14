@@ -31,12 +31,16 @@ services:
           memory: 2g
 
   # claude-config の main から SOUL.md と USER.md を 10 分ごとに取り、つないで /opt/data/SOUL.md に置く。
-  # /opt/data/SOUL.md はこの同期だけが書く (手で直しても次の周で main の版に戻る)。token は claude-config の
-  # 読み取りだけに絞った PAT で、volume の .env の HERMES_SOUL_SYNC_GITHUB_TOKEN から読む。取れなくなったら
-  # 1 回だけ ntfy の hermes-devin topic に知らせ、回復したらもう 1 回知らせる。
+  # /opt/data/SOUL.md は手で直しても次の周で main の版に戻る。token は claude-config の読み取りだけに絞った PAT で、
+  # volume の .env の HERMES_SOUL_SYNC_GITHUB_TOKEN から読む (busybox wget はヘッダをファイルから読めないので、
+  # 取得の間だけ argv に載る。同じコンテナの Devin は .env 自体を読めるので、露出は増えない)。
+  # 取れない・書けない状態に変わったら ntfy の hermes-devin topic に 1 回知らせ、戻ったらもう 1 回知らせる
+  # (状態はプロセスの中だけに持つので、再起動をまたぐと重複・欠落がありうる)。
   soul-sync:
     image: alpine:3.22
     restart: unless-stopped
+    # PID 1 の sh は SIGTERM を無視するので、tini に受けさせて止まるようにする
+    init: true
     user: "10000:10000"
     volumes:
       - hermes-devin-data:/opt/data
@@ -68,20 +72,29 @@ configs:
       }
       while :; do
         T=$$(env_get HERMES_SOUL_SYNC_GITHUB_TOKEN)
-        tmp=$$(mktemp "$$D/.soul-sync.XXXXXX") || exit 1
-        if [ -n "$$T" ] && fetch SOUL.md "$$tmp.s" && fetch USER.md "$$tmp.u"; then
-          { cat "$$tmp.s"; printf '\n\n'; cat "$$tmp.u"; } > "$$tmp"
-          if ! cmp -s "$$tmp" "$$D/SOUL.md"; then
-            chmod 644 "$$tmp" && mv "$$tmp" "$$D/SOUL.md" && echo "$$(date -Iseconds) updated SOUL.md"
+        # 前の周が途中で止められて残った一時ファイルを片付ける
+        rm -f "$$D"/.soul-sync.*
+        ok=no
+        tmp=$$(mktemp "$$D/.soul-sync.XXXXXX") \
+          && [ -n "$$T" ] && fetch SOUL.md "$$tmp.s" && fetch USER.md "$$tmp.u" \
+          && { cat "$$tmp.s"; printf '\n\n'; cat "$$tmp.u"; } > "$$tmp" \
+          && ok=yes
+        if [ "$$ok" = yes ] && ! cmp -s "$$tmp" "$$D/SOUL.md"; then
+          if chmod 644 "$$tmp" && mv "$$tmp" "$$D/SOUL.md"; then
+            echo "$$(date -Iseconds) updated SOUL.md"
+          else
+            ok=no
           fi
+        fi
+        if [ "$$ok" = yes ]; then
           [ "$$state" = fail ] && notify "SOUL.md の同期が回復しました"
           state=ok
         else
-          echo "$$(date -Iseconds) fetch failed"
-          [ "$$state" = ok ] && notify "claude-config から SOUL.md / USER.md を取れません (token か GitHub を確かめる)"
+          echo "$$(date -Iseconds) sync failed (token empty: $$([ -n "$$T" ] && echo no || echo yes))"
+          [ "$$state" = ok ] && notify "SOUL.md の同期に失敗しています (claude-config から取れないか、/opt/data に書けない)"
           state=fail
         fi
-        rm -f "$$tmp" "$$tmp.s" "$$tmp.u"
+        rm -f "$$D"/.soul-sync.*
         sleep 600
       done
 
