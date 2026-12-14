@@ -30,6 +30,61 @@ services:
         limits:
           memory: 2g
 
+  # claude-config の main から SOUL.md と USER.md を 10 分ごとに取り、つないで /opt/data/SOUL.md に置く。
+  # /opt/data/SOUL.md はこの同期だけが書く (手で直しても次の周で main の版に戻る)。token は claude-config の
+  # 読み取りだけに絞った PAT で、volume の .env の HERMES_SOUL_SYNC_GITHUB_TOKEN から読む。取れなくなったら
+  # 1 回だけ ntfy の hermes-devin topic に知らせ、回復したらもう 1 回知らせる。
+  soul-sync:
+    image: alpine:3.22
+    restart: unless-stopped
+    user: "10000:10000"
+    volumes:
+      - hermes-devin-data:/opt/data
+    configs:
+      - source: soul-sync-script
+        target: /soul-sync.sh
+    command: ["sh", "/soul-sync.sh"]
+    networks:
+      - default
+      - hermes-devin-tools
+    deploy:
+      resources:
+        limits:
+          memory: 64m
+
+configs:
+  soul-sync-script:
+    content: |
+      D=/opt/data
+      API=https://api.github.com/repos/TakashiAihara/claude-config/contents
+      state=ok
+      env_get() { sed -n "s/^$$1=//p" $$D/.env | head -1; }
+      notify() {
+        t=$$(env_get NTFY_TOKEN)
+        [ -n "$$t" ] && wget -q -O /dev/null --header "Authorization: Bearer $$t" --header "Title: hermes-devin soul-sync" --post-data "$$1" "http://ntfy/hermes-devin" || echo "ntfy failed"
+      }
+      fetch() {
+        wget -q -T 30 -O "$$2" --header "Authorization: Bearer $$T" --header "Accept: application/vnd.github.raw" "$$API/$$1?ref=main" && [ -s "$$2" ]
+      }
+      while :; do
+        T=$$(env_get HERMES_SOUL_SYNC_GITHUB_TOKEN)
+        tmp=$$(mktemp "$$D/.soul-sync.XXXXXX") || exit 1
+        if [ -n "$$T" ] && fetch SOUL.md "$$tmp.s" && fetch USER.md "$$tmp.u"; then
+          { cat "$$tmp.s"; printf '\n\n'; cat "$$tmp.u"; } > "$$tmp"
+          if ! cmp -s "$$tmp" "$$D/SOUL.md"; then
+            chmod 644 "$$tmp" && mv "$$tmp" "$$D/SOUL.md" && echo "$$(date -Iseconds) updated SOUL.md"
+          fi
+          [ "$$state" = fail ] && notify "SOUL.md の同期が回復しました"
+          state=ok
+        else
+          echo "$$(date -Iseconds) fetch failed"
+          [ "$$state" = ok ] && notify "claude-config から SOUL.md / USER.md を取れません (token か GitHub を確かめる)"
+          state=fail
+        fi
+        rm -f "$$tmp" "$$tmp.s" "$$tmp.u"
+        sleep 600
+      done
+
 volumes:
   hermes-devin-data:
 
