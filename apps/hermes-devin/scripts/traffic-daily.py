@@ -145,7 +145,8 @@ def wan_section(db, files, day_start, anomalies):
     if crit_n:
         anomalies.append(f"WAN {CRIT_MBPS} Mbps 超 (5 分平均) が {crit_n} 回、最大 {crit_max:.1f} Mbps")
     if base is not None and total > base * SURGE_RATIO and total - base > SURGE_MIN_GB:
-        anomalies.append(f"WAN {total:.1f} GB が直近平均 {base:.1f} GB の {total / base:.1f} 倍")
+        ratio = f"の {total / base:.1f} 倍" if base > 0 else "を超えた"
+        anomalies.append(f"WAN {total:.1f} GB が直近平均 {base:.1f} GB {ratio}")
 
     base_txt = f" / 直近{len(prior)}日平均 {base:.1f} GB" if base is not None else ""
     return [
@@ -206,6 +207,7 @@ def main():
                         anomalies.append(f"{bucket} のファイルが 1 つもない")
                 except Exception as e:
                     anomalies.append(f"{bucket} を読めない: {type(e).__name__}: {e}")
+                    traceback.print_exc(file=sys.stderr)
     except Exception as e:
         anomalies.append(f"集計の準備に失敗: {type(e).__name__}: {e}")
         traceback.print_exc(file=sys.stderr)
