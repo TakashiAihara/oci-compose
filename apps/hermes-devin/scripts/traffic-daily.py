@@ -42,6 +42,8 @@ LAN_POLL_SEC = 60
 LAN_MIN_COVERAGE = 0.90
 SURGE_RATIO, SURGE_MIN_GB = 1.5, 5.0
 WEEKDAYS = "月火水木金土日"
+# The router reports these instead of a real name for some polls, even for devices that have one.
+GENERIC_HOSTS = "'', 'network device', 'UNKNOWN'"
 
 
 def load_duckdb():
@@ -163,6 +165,13 @@ def safe_name(host):
     return re.sub(r"[^\w.-]", "_", host)[:40]
 
 
+def label(host, mac, top):
+    # Many devices report the same hostname ("network device"), so add the MAC tail to tell them apart.
+    if mac and sum(h == host for h, _, _ in top) > 1:
+        return f"{safe_name(host)}({safe_name(mac[-5:])})"
+    return safe_name(host)
+
+
 def lan_section(db, files, day_start, anomalies):
     t0 = int(day_start.timestamp())
     where = f"ts >= {t0} AND ts < {t0 + DAY_SEC}"
@@ -175,8 +184,10 @@ def lan_section(db, files, day_start, anomalies):
         return ["LAN (AX73): データなし"]
     top = db.execute(
         f"""
-        SELECT coalesce(nullif(hostname, ''), mac) AS host, sum(delta_bytes) / 1e9 AS gb
-        FROM read_parquet(?) WHERE {where} GROUP BY 1 ORDER BY gb DESC LIMIT 5
+        SELECT coalesce(mode(hostname) FILTER (WHERE hostname NOT IN ({GENERIC_HOSTS})),
+                        mode(nullif(hostname, '')), mac, '?') AS host,
+               mac, sum(delta_bytes) / 1e9 AS gb
+        FROM read_parquet(?) WHERE {where} GROUP BY mac ORDER BY gb DESC LIMIT 5
         """,
         [files],
     ).fetchall()
@@ -185,7 +196,7 @@ def lan_section(db, files, day_start, anomalies):
         anomalies.append(f"LAN の計測率 {coverage:.0%}")
     return [
         f"LAN (AX73): {total:.1f} GB / 計測率 {coverage:.0%}",
-        "・上位: " + " / ".join(f"{safe_name(h)} {gb:.1f} GB" for h, gb in top),
+        "・上位: " + " / ".join(f"{label(h, m, top)} {gb:.1f} GB" for h, m, gb in top),
     ]
 
 
