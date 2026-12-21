@@ -14,6 +14,7 @@ import datetime as dt
 import hashlib
 import io
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -157,6 +158,11 @@ def wan_section(db, files, day_start, anomalies):
     ]
 
 
+def safe_name(host):
+    # Hostnames come from LAN devices (guest Wi-Fi included): keep them from forming mentions or lines.
+    return re.sub(r"[^\w.-]", "_", host)[:40]
+
+
 def lan_section(db, files, day_start, anomalies):
     t0 = int(day_start.timestamp())
     where = f"ts >= {t0} AND ts < {t0 + DAY_SEC}"
@@ -179,7 +185,7 @@ def lan_section(db, files, day_start, anomalies):
         anomalies.append(f"LAN の計測率 {coverage:.0%}")
     return [
         f"LAN (AX73): {total:.1f} GB / 計測率 {coverage:.0%}",
-        "・上位: " + " / ".join(f"{h} {gb:.1f} GB" for h, gb in top),
+        "・上位: " + " / ".join(f"{safe_name(h)} {gb:.1f} GB" for h, gb in top),
     ]
 
 
