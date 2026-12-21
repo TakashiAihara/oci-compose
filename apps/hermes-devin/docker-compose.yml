@@ -14,6 +14,9 @@ services:
     volumes:
       - hermes-devin-data:/opt/data
       - ./healthcheck.py:/opt/healthcheck.py:ro
+      # Daily traffic summary for `hermes cron create --script traffic-daily.py --no-agent`. Its R2 key
+      # (read-only on the two monitor buckets) and TRAFFIC_MENTION live in the volume's .env
+      - ./scripts/traffic-daily.py:/opt/data/scripts/traffic-daily.py:ro
     command: ["gateway", "run"]
     healthcheck:
       test: ["CMD", "python3", "/opt/healthcheck.py"]
