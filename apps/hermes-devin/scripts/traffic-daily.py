@@ -39,10 +39,11 @@ LAN_POLL_SEC = 60
 LAN_MIN_COVERAGE = 0.90
 WEEKDAYS = "月火水木金土日"
 
-# Speed limits were applied after about 5 TB in one billing cycle, so warn at half of that. A high
-# speed alone is not an anomaly: watching video can fill the line.
+# The line was capped after about 5 TB in one billing cycle, so warn at half of that. A high speed
+# alone is not an anomaly: watching video can fill the line.
 CYCLE_START_DAY = 11  # the cycle turns over at 00:00 UTC
 CYCLE_LIMIT_TB, CYCLE_WARN_TB = 5.0, 2.5
+MONTH_DAYS = 30
 PACE_DAYS = 3
 SURGE_RATIO, SURGE_MIN_GB = 2.0, 10.0
 # A forgotten job never goes quiet, unlike video or downloads, so look at the quietest hour of the day.
@@ -105,13 +106,13 @@ def fetch(s3, bucket, start, end, dest):
         return sum(pool.map(get, keys))
 
 
-def cycle_bounds(day_end):
-    """Billing cycle that contains the last moment of the reported day."""
+def cycle_start_of(day_end):
+    """Start of the billing cycle that contains the last moment of the reported day."""
     last = (day_end - dt.timedelta(seconds=1)).astimezone(dt.timezone.utc)
     start = last.replace(day=CYCLE_START_DAY, hour=0, minute=0, second=0, microsecond=0)
     if last < start:
         start = (start.replace(day=1) - dt.timedelta(days=1)).replace(day=CYCLE_START_DAY)
-    return start, (start.replace(day=28) + dt.timedelta(days=7)).replace(day=CYCLE_START_DAY)
+    return start
 
 
 def hhmm(ts):
@@ -183,8 +184,8 @@ def devices(db, t0):
 
 def wan_section(db, day_start, anomalies, devs, prev_lan_ok):
     t0 = int(day_start.timestamp())
-    day_end = day_start + dt.timedelta(days=1)
-    cycle_start, cycle_end = cycle_bounds(day_end)
+    cycle_start = cycle_start_of(day_start + dt.timedelta(days=1))
+    c0 = int(cycle_start.timestamp())
     # Offset by whole days so `//` never sees a negative (DuckDB truncates toward zero).
     lo = t0 - 40 * DAY_SEC
     days = {d - 40: (n / DAY_SEC, down, up) for d, n, down, up in db.execute(
@@ -199,19 +200,22 @@ def wan_section(db, day_start, anomalies, devs, prev_lan_ok):
     prev = full.get(-1)
 
     pace_days = [full[d] for d in range(1 - PACE_DAYS, 1) if d in full]
-    pace = None
-    if pace_days:
-        per_day = sum(pace_days) / len(pace_days)
-        used, secs = db.execute(
-            f"""SELECT coalesce(sum(down_bps + up_bps), 0) / 8e12, count(*) FROM wan
-                WHERE ts >= {int(cycle_start.timestamp())} AND ts < {t0 + DAY_SEC}""").fetchone()
-        # Time without samples is assumed to have run at the current pace.
-        unknown = (cycle_end - cycle_start).total_seconds() - secs
-        pace = used + per_day / 1e3 * unknown / DAY_SEC
-        if pace >= CYCLE_WARN_TB:
-            anomalies.append(
-                f"使いすぎのペース: 1 日 {per_day:.0f} GB で、{cycle_end.astimezone(JST):%-m/%-d} の周期末に"
-                f"約 {pace:.1f} TB になる見込み (前回は約 {CYCLE_LIMIT_TB:.0f} TB で制限された)")
+    per_day = sum(pace_days) / len(pace_days) if pace_days else None
+    if per_day is not None and per_day * MONTH_DAYS / 1e3 >= CYCLE_WARN_TB:
+        anomalies.append(
+            f"使いすぎのペース: 1 日 {per_day:.0f} GB。1 か月続くと約 {per_day * MONTH_DAYS / 1e3:.1f} TB"
+            f" (約 {CYCLE_LIMIT_TB:.0f} TB で制限がかかった)")
+
+    first, used, used_before = db.execute(
+        f"""SELECT min(ts), sum(down_bps + up_bps) / 8e12,
+                   coalesce(sum(down_bps + up_bps) FILTER (WHERE ts < {t0}), 0) / 8e12
+            FROM wan WHERE ts >= {c0} AND ts < {t0 + DAY_SEC}""").fetchone()
+    # A cycle whose beginning was not recorded would show a total that is far too low.
+    known = first is not None and first - c0 <= DAY_SEC
+    since = f"{cycle_start.astimezone(JST):%-m/%-d}"
+    if known and used_before < CYCLE_WARN_TB <= used:
+        anomalies.append(
+            f"{since} の更新からの累計が {used:.1f} TB になった (約 {CYCLE_LIMIT_TB:.0f} TB で制限がかかった)")
 
     if prev is not None and total >= prev * SURGE_RATIO and total - prev >= SURGE_MIN_GB:
         line = f"前日より大幅に多い: {prev:.1f} GB → {total:.1f} GB"
@@ -236,8 +240,10 @@ def wan_section(db, day_start, anomalies, devs, prev_lan_ok):
         anomalies.append(f"計測が止まっていた: WAN (Starlink) は 1 日の {coverage:.0%} しか記録がない ({gap_text(db, 'wan', t0)})")
 
     out = [f"WAN (Starlink): {total:.1f} GB (↓{down:.1f} / ↑{up:.1f})" + (f" / 前日 {prev:.1f} GB" if prev is not None else "")]
-    if pace is not None:
-        out.append(f"・周期末 ({cycle_end.astimezone(JST):%-m/%-d}) の見込み: 約 {pace:.1f} TB (前回の制限は約 {CYCLE_LIMIT_TB:.0f} TB)")
+    if per_day is not None:
+        out.append(f"・ペース: 1 日 {per_day:.0f} GB → 1 か月続くと約 {per_day * MONTH_DAYS / 1e3:.1f} TB")
+    if known:
+        out.append(f"・{since} の更新からの累計: {used:.2f} TB")
     out.append(f"・一番静かな時間: {quiet_h} 時台 平均 {floor:.1f} Mbps")
     return out
 
@@ -294,7 +300,7 @@ def main():
         have = set()
         with tempfile.TemporaryDirectory() as tmp:
             for name, bucket, since in (
-                ("wan", "starlink-monitor", min(cycle_bounds(day_end)[0], day_start - dt.timedelta(days=PACE_DAYS))),
+                ("wan", "starlink-monitor", min(cycle_start_of(day_end), day_start - dt.timedelta(days=PACE_DAYS))),
                 ("lan", "ax73-monitor", day_start - dt.timedelta(days=1)),
             ):
                 try:

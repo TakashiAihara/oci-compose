@@ -35,7 +35,27 @@ def run(wan="0", lan="0", wan_where="true", lan_where="true", wan_total=None):
 def test_quiet_day():
     anomalies, body = run()
     assert anomalies == []
-    assert "周期末 (1/11) の見込み: 約 0.3 TB" in body[1]
+    assert body[1] == "・ペース: 1 日 11 GB → 1 か月続くと約 0.3 TB"
+    # Samples begin on 12/20, nine days into the cycle, so no total is shown.
+    assert not any("累計" in line for line in body)
+
+
+def cycle_days(days, mbps):
+    """Constant WAN traffic from the cycle start (12/11 09:00 JST) through the reported day."""
+    c0 = int(dt.datetime(2026, 12, 11, tzinfo=dt.timezone.utc).timestamp())
+    day = dt.datetime(2026, 12, 11, tzinfo=td.JST) + dt.timedelta(days=days)
+    db = duckdb.connect()
+    db.execute(
+        f"""CREATE TABLE wan AS SELECT ts, {mbps} * 1e6 AS down_bps, 0.0 AS up_bps
+            FROM range({c0}, {int(day.timestamp()) + 86400}) r(ts)""")
+    return td.report(db, day, {"wan"})
+
+
+def test_cycle_total_is_reported_once_when_it_passes_half_the_limit():
+    # 50 Mbps is 0.54 TB a day and the cycle starts at 09:00: 2.498 TB at the end of 12/15, 3.04 on 12/16.
+    totals = [[a for a in cycle_days(n, 50)[0] if "累計" in a] for n in (4, 5, 6)]
+    assert totals == [[], ["12/11 の更新からの累計が 3.0 TB になった (約 5 TB で制限がかかった)"], []]
+    assert "・12/11 の更新からの累計: 3.04 TB" in cycle_days(5, 50)[1]
 
 
 def test_two_hours_of_video_at_the_cap_is_not_an_anomaly():
@@ -90,12 +110,12 @@ def test_no_samples_at_all():
 
 
 @pytest.mark.parametrize(
-    "day_end, start, end",
-    [("2026-12-22", "2026-12-11", "2027-01-11"), ("2027-01-11", "2026-12-11", "2027-01-11"), ("2027-01-12", "2027-01-11", "2027-02-11")],
+    "day_end, start",
+    [("2026-12-22", "2026-12-11"), ("2027-01-11", "2026-12-11"), ("2027-01-12", "2027-01-11")],
 )
-def test_cycle_bounds(day_end, start, end):
-    got = td.cycle_bounds(dt.datetime.fromisoformat(day_end).replace(tzinfo=td.JST))
-    assert [g.isoformat() for g in got] == [f"{start}T00:00:00+00:00", f"{end}T00:00:00+00:00"]
+def test_cycle_start(day_end, start):
+    got = td.cycle_start_of(dt.datetime.fromisoformat(day_end).replace(tzinfo=td.JST))
+    assert got.isoformat() == f"{start}T00:00:00+00:00"
 
 
 def test_hostname_cannot_form_a_mention_or_a_line():
