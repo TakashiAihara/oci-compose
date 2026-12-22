@@ -17,6 +17,9 @@ services:
       # Daily traffic summary for `hermes cron create --script traffic-daily.py --no-agent`. Its R2 key
       # (read-only on the two monitor buckets) and TRAFFIC_MENTION live in the volume's .env
       - ./scripts/traffic-daily.py:/opt/data/scripts/traffic-daily.py:ro
+      # Skill for the daily-picks cron job (articles -> kiwame). Its criteria.md and working files live in the
+      # volume (/opt/data/daily-picks), because this repository is public; KIWAME_API_* are in the volume's .env
+      - ./skills/daily-picks:/opt/data/skills/home/daily-picks:ro
     command: ["gateway", "run"]
     healthcheck:
       test: ["CMD", "python3", "/opt/healthcheck.py"]
@@ -108,7 +111,7 @@ networks:
   # 作成は oi1 で 1 回: sudo docker network create hermes-devin-matrix (tuwunel 側は apps/matrix)
   hermes-devin-matrix:
     external: true
-  # Devin に渡す oi1 のサービス (kaneo / outline / freshrss / rsshub / ntfy) だけが居る。各 app の compose にも書いてある
+  # Devin に渡す oi1 のサービス (kaneo / outline / freshrss / rsshub / ntfy / kiwame) だけが居る。各 app の compose にも書いてある
   # 作成は oi1 で 1 回: sudo docker network create hermes-devin-tools
   hermes-devin-tools:
     external: true

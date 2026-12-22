@@ -9,6 +9,9 @@ services:
       OUTLINE_WEB_URL: https://outline.takashiaihara.site
     volumes:
       - kiwame-data:/data
+    networks:
+      - default
+      - hermes-devin-tools
     healthcheck:
       test: ["CMD-SHELL", "bun -e 'const r = await fetch(\"http://127.0.0.1:3000/login\"); process.exit(r.ok ? 0 : 1)'"]
       interval: 60s
@@ -18,3 +21,9 @@ services:
 
 volumes:
   kiwame-data:
+
+networks:
+  # apps/hermes-devin から届くようにする専用 network (中身は hermes-devin と、Devin に渡すサービスだけ)。
+  # 作成は oi1 で 1 回: sudo docker network create hermes-devin-tools
+  hermes-devin-tools:
+    external: true
