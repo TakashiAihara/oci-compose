@@ -12,6 +12,7 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import urllib.error
@@ -152,6 +153,7 @@ def publish(day):
         fail(f"sent {len(digest['topics'])} topics, but kiwame has {stored}")
     with open(f"{ROOT}/seen.txt", "a", encoding="utf-8") as f:
         f.writelines(f"{day} {i['url']}\n" for i in items)
+    shutil.rmtree(f"{ROOT}/{day}/read", ignore_errors=True)
     print(f"published {len(digest['topics'])} topics: https://kiwame.takashiaihara.site/digest/{doc}")
 
 
