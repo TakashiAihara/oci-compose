@@ -1,0 +1,8 @@
+message row {
+  required binary id (STRING);
+  required int64 received_at (TIMESTAMP(MILLIS,true));
+  required binary source (STRING);
+  required binary host (STRING);
+  required binary session_id (STRING);
+  required binary raw (STRING);
+}
