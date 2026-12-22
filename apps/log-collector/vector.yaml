@@ -4,11 +4,14 @@ sources:
   http_in:
     type: http_server
     address: 0.0.0.0:8686
-    # The URL path names the source, so a sender only needs its URL set: POST /claude-hooks
     strict_path: false
-    path_key: _path
+    # Keeps what Vector adds (path, timestamp) out of the event
+    log_namespace: true
+    # One event per line, kept as text: decoding here would round integers above 2^63
+    framing:
+      method: newline_delimited
     decoding:
-      codec: json
+      codec: bytes
     auth:
       strategy: bearer
       token: "${LOG_COLLECTOR_TOKEN}"
@@ -18,18 +21,27 @@ transforms:
     type: remap
     inputs: [http_in]
     source: |
-      source = replace(string(._path) ?? "", r'^/+|/+$', "")
-      del(._path)
-      del(.source_type)
-      del(.timestamp)
+      received = now()
+      # The URL path names the source, so a sender only needs its URL set: POST /claude-hooks
+      source = replace(string(%http_server.path) ?? "", r'^/+|/+$', "")
       if source == "" { source = "unknown" }
+
+      raw = to_string(.) ?? ""
+      event = object(parse_json(raw) ?? null) ?? null
+      # raw must stay valid JSON: DuckDB stops the whole query at the first value that is not
+      if event == null {
+        raw = encode_json({"message": raw})
+        event = {}
+      }
+
       . = {
         "id": uuid_v7(),
-        "received_at": to_unix_timestamp(now(), unit: "milliseconds"),
+        "received_at": to_unix_timestamp(received, unit: "milliseconds"),
+        "date": format_timestamp!(received, "%Y-%m-%d"),
         "source": source,
-        "host": to_string(._host) ?? "",
-        "session_id": to_string(.session_id) ?? "",
-        "raw": encode_json(.)
+        "host": to_string(event._host) ?? "",
+        "session_id": to_string(event.session_id) ?? "",
+        "raw": raw
       }
 
 sinks:
@@ -42,8 +54,9 @@ sinks:
     auth:
       access_key_id: "${S3_ACCESS_KEY_ID}"
       secret_access_key: "${S3_SECRET_ACCESS_KEY}"
-    # Days are the day of arrival (UTC). compact.ts merges the part-* files
-    key_prefix: "events/date=%F/part-"
+    # date is not in row.schema, so it only names the directory. "%F" would be the day of the
+    # upload, which differs from received_at when events wait in the buffer over midnight
+    key_prefix: "events/date={{ date }}/part-"
     filename_extension: parquet
     encoding:
       codec: json

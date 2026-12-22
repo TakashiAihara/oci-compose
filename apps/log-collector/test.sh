@@ -33,11 +33,11 @@ check() { # name expected actual
   if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected [$2] got [$3]"; fail=1; fi
 }
 q() {
-  duckdb -noheader -list -c "LOAD httpfs; CREATE SECRET (TYPE s3, KEY_ID 'testkey', SECRET 'testsecret123',
+  duckdb -bail -noheader -list -c "LOAD httpfs; CREATE SECRET (TYPE s3, KEY_ID 'testkey', SECRET 'testsecret123',
     ENDPOINT '127.0.0.1:$minio', USE_SSL false, URL_STYLE 'path', REGION 'us-east-1'); $1" 2>&1 | tail -1
 }
 files() { q "SELECT count(*) FROM glob('s3://logs-test/events/**/$1')"; }
-post() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${3-test-token}" -d "$2" "http://127.0.0.1:$vector$1"; }
+post() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${3-test-token}" --data-binary "$2" "http://127.0.0.1:$vector$1"; }
 health() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$compact/"; }
 wait_for() { # expected command...
   local want=$1 i; shift
@@ -55,21 +55,25 @@ wait_for 200 post /probe '{"probe":1}' || { echo "vector did not start"; dc logs
 wait_for 1 files '*.parquet' || { echo "nothing reached the bucket"; dc logs log-vector; exit 1; }
 
 check "wrong token is refused" 401 "$(post /claude-hooks '{"n":0}' wrong)"
-check "event is accepted" 200 "$(post /claude-hooks '{"_host":"h1","session_id":"s1","n":1,"big":12345678901234567890}')"
-check "array is accepted" 200 "$(post /files/ '[{"n":2},{"n":3}]')"
+sent='{"_host":"h1", "session_id":"s1","n":1,"timestamp":"2020-01-01T00:00:00Z","path":"/x","big":12345678901234567890}'
+check "event is accepted" 200 "$(post /claude-hooks "$sent")"
+check "lines are accepted" 200 "$(post /files/ $'{"n":2}\n{"n":3}\n')"
+check "plain text and broken bytes are accepted" 200 "$(post /text $'not "json"\n[1]\n\xff\xfe\n')"
 check "no path is accepted" 200 "$(post / '{"n":4}')"
-wait_for 5 q "SELECT count(*) FROM $rows"
-check "every event has a row" 5 "$(q "SELECT count(*) FROM $rows")"
+wait_for 8 q "SELECT count(*) FROM $rows"
+check "every event has a row" 8 "$(q "SELECT count(*) FROM $rows")"
 check "columns" "h1|s1|1" "$(q "SELECT host, session_id, raw->>'n' FROM $rows WHERE source='claude-hooks' AND host='h1'")"
-check "array becomes rows" 2 "$(q "SELECT count(*) FROM $rows WHERE source='files'")"
+check "each line becomes a row" '{"n":2}{"n":3}' "$(q "SELECT string_agg(raw, '' ORDER BY raw) FROM $rows WHERE source='files'")"
+check "text that is not an object is wrapped" '[1]|not "json"' \
+  "$(q "SELECT string_agg(raw->>'message', '|' ORDER BY raw->>'message') FROM $rows WHERE source='text' AND raw LIKE '%[1]%' OR raw LIKE '%json%'")"
+check "raw is JSON in every row" true "$(q "SELECT bool_and(json_valid(raw)) FROM $rows")"
 check "missing path is named" 1 "$(q "SELECT count(*) FROM $rows WHERE source='unknown'")"
-check "collector fields stay out of raw" '["_host","big","n","session_id"]' \
-  "$(q "SELECT to_json(list_sort(json_keys(raw))) FROM $rows WHERE host='h1'")"
+check "raw is what was sent" "$sent" "$(q "SELECT raw FROM $rows WHERE host='h1'")"
 check "received_at is now" true "$(q "SELECT bool_and(abs(epoch(now()) - epoch(received_at)) < 120) FROM $rows")"
 check "partition is the day of arrival" true "$(q "SELECT bool_and(date::VARCHAR = strftime(received_at AT TIME ZONE 'UTC', '%Y-%m-%d')) FROM $rows")"
 
 post /claude-hooks '{"n":5}' >/dev/null
-wait_for 6 q "SELECT count(*) FROM $rows"
+wait_for 9 q "SELECT count(*) FROM $rows"
 # More keys than one listing page (1000), sorted before every date
 q "COPY (SELECT i, 1 AS x FROM range(1001) t(i)) TO 's3://logs-test/events/a' (FORMAT csv, PARTITION_BY (i))" >/dev/null
 check "listing needs a second page" 1001 "$(files '*.csv')"
@@ -80,11 +84,13 @@ check "doubled day is set up" 6 "$(q "SELECT count(*) FROM $rows WHERE date='202
 
 ids="SELECT md5(string_agg(id || raw, ',' ORDER BY id)) FROM $rows WHERE date<>'2026-01-02' AND source<>'heartbeat'"
 before=$(q "$ids")
+check "rows to compare after merging are there" 32 "${#before}"
 dc up -d log-compact >/dev/null 2>&1
 compact=$(dc port log-compact 8080 | cut -d: -f2)
 wait_for 200 health
 check "healthy after a run that found new files" 200 "$(health)"
-check "one file per day" 1 "$(q "SELECT max(n) FROM (SELECT count(*) n FROM glob('s3://logs-test/events/**/merged-*.parquet') GROUP BY regexp_extract(file, 'date=[^/]*'))")"
+# The first heartbeat may already sit in a part file of its own
+check "one file per day" 1 "$(q "SELECT max(n) FROM (SELECT count(DISTINCT filename) n FROM read_parquet('s3://logs-test/events/**/*.parquet', filename=true) WHERE source<>'heartbeat' GROUP BY date)")"
 check "rows survive the merge" "$before" "$(q "$ids")"
 check "duplicate rows are dropped" 3 "$(q "SELECT count(*) FROM $rows WHERE date='2026-01-02'")"
 check "sources are removed" 0 "$(files 'date=2026-01-02/merged-[ab].parquet')"
@@ -95,6 +101,7 @@ wait_for 1 q "SELECT count(*) FROM $rows WHERE source='heartbeat'"
 check "heartbeat arrives" 1 "$(q "SELECT count(*) FROM $rows WHERE source='heartbeat'")"
 compact_once; check "a run succeeds on the heartbeat of the run before" 0 $?
 wait_for 2 q "SELECT count(*) FROM $rows WHERE source='heartbeat'"
+check "there is something to merge" 1 "$(files 'part-*')"
 
 dc stop log-vector >/dev/null 2>&1
 compact_once; check "a run fails when the collector does not answer" 1 $?
@@ -111,13 +118,21 @@ wait_for 503 health; check "health turns 503 when they stop succeeding" 0 $?
 dc up -d log-compact >/dev/null 2>&1
 compact=$(dc port log-compact 8080 | cut -d: -f2)
 wait_for 503 health; check "health is 503 before the first success" 0 $?
-check "rows survive every run" "$before" "$(q "$ids")"
+# The restarted process may still be merging, when a listed file can be gone by the time it is read
+wait_for "$before" q "$ids"; check "rows survive every run" 0 $?
 
-# One unreadable day: the days after it are still merged, and nothing of it is deleted
+# A day with a file that has no id: the merged file is written but fails the count, so it is taken
+# back, the day stays as it was, and the days after it are still merged
 q "COPY (SELECT * FROM read_parquet('s3://logs-test/events/date=2026-01-02/*.parquet', hive_partitioning=false)) TO 's3://logs-test/events/date=2026-01-04/part-a.parquet';
+   COPY (SELECT * FROM read_parquet('s3://logs-test/events/date=2026-01-02/*.parquet', hive_partitioning=false)) TO 's3://logs-test/events/date=2026-01-03/part-a.parquet';
    COPY (SELECT 1 AS x) TO 's3://logs-test/events/date=2026-01-03/part-bad.parquet';" >/dev/null
-compact_once -e COLLECTOR_URL=http://127.0.0.1:8080/; check "a run fails on an unreadable day" 1 $?
-check "the unreadable day is kept" 1 "$(files 'date=2026-01-03/part-bad.parquet')"
+# The collector answers again, so the bad day is the only reason to fail
+dc start log-vector >/dev/null 2>&1
+vector=$(dc port log-vector 8686 | cut -d: -f2)
+wait_for 200 post /probe '{"probe":2}'
+compact_once; check "a run fails on a bad day" 1 $?
+check "the bad day is kept as it was" "part-a.parquet,part-bad.parquet" \
+  "$(q "SELECT string_agg(parse_filename(file), ',' ORDER BY file) FROM glob('s3://logs-test/events/date=2026-01-03/*')")"
 check "the day after it is merged" 0 "$(files 'date=2026-01-04/part-*')"
 check "and keeps its rows" 3 "$(q "SELECT count(*) FROM read_parquet('s3://logs-test/events/date=2026-01-04/*.parquet')")"
 

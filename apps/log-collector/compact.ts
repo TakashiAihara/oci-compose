@@ -2,7 +2,7 @@ import { S3Client } from "bun";
 import { rm } from "node:fs/promises";
 
 const required = (name: string) => {
-  const value = process.env[name]?.trim();
+  const value = process.env[name];
   if (!value) throw new Error(`${name} is not set`);
   return value;
 };
@@ -96,8 +96,13 @@ SELECT (SELECT count(*) FROM ${readParquet([output])}), (SELECT count(DISTINCT i
       stdin: Buffer.from(sql),
       stdout: "pipe",
       stderr: "pipe",
-      // getenv in the SQL must see the same trimmed values as the S3 client
-      env: { ...process.env, S3_REGION: region, S3_ACCESS_KEY_ID: accessKeyId, S3_SECRET_ACCESS_KEY: secretAccessKey },
+      env: {
+        PATH: required("PATH"),
+        HOME: required("HOME"),
+        S3_REGION: region,
+        S3_ACCESS_KEY_ID: accessKeyId,
+        S3_SECRET_ACCESS_KEY: secretAccessKey,
+      },
       timeout: 20 * 60_000,
       killSignal: "SIGKILL",
     });
@@ -111,12 +116,17 @@ SELECT (SELECT count(*) FROM ${readParquet([output])}), (SELECT count(DISTINCT i
     const [, rows, ids] = stdout.match(/(\d+)\|(\d+)\s*$/) ?? [];
     if (!rows || rows !== ids) throw new Error(`merged file has ${rows} rows for ${ids} ids`);
 
-    for (const key of keys) await s3.delete(key);
-    console.log(`merged date=${date} files=${keys.length} rows=${rows}`);
+  } catch (error) {
+    // Left in place, every retry would add one more copy of the day
+    await s3.delete(output).catch(() => {});
+    throw error;
   } finally {
     // A killed DuckDB leaves its spill files behind
     await rm(temp, { recursive: true, force: true });
   }
+
+  for (const key of keys) await s3.delete(key);
+  console.log(`merged date=${date} files=${keys.length}`);
 }
 
 async function run() {

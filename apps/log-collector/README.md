@@ -12,7 +12,7 @@ flowchart LR
 
 ## Sending
 
-- `POST https://logs.takashiaihara.site/<source>` with `Authorization: Bearer <token>` and a JSON body. An array becomes one row per element
+- `POST https://logs.takashiaihara.site/<source>` with `Authorization: Bearer <token>`. Each line of the body is one event, so send JSON without line breaks inside it (with curl, `--data-binary`)
 - `<source>` names where the log comes from (`claude-hooks`, `devin`, ...). A sender needs no code change to be told apart, only its URL
 - 200 means the event was accepted by Vector. It reaches R2 within about 5 minutes
 
@@ -25,7 +25,7 @@ flowchart LR
 | `source` | The URL path |
 | `host` | `_host` of the event, empty if absent |
 | `session_id` | `session_id` of the event, empty if absent |
-| `raw` | The event as sent, as a JSON string |
+| `raw` | The line as sent. A line that is not a JSON object is stored as `{"message": "<line>"}` |
 
 - `date` (the UTC day of arrival) comes from the directory name. Filter on it to read only those days
 
