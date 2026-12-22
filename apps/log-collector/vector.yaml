@@ -1,0 +1,62 @@
+data_dir: /var/lib/vector
+
+sources:
+  http_in:
+    type: http_server
+    address: 0.0.0.0:8686
+    # The URL path names the source, so a sender only needs its URL set: POST /claude-hooks
+    strict_path: false
+    path_key: _path
+    decoding:
+      codec: json
+    auth:
+      strategy: bearer
+      token: "${LOG_COLLECTOR_TOKEN}"
+
+transforms:
+  row:
+    type: remap
+    inputs: [http_in]
+    source: |
+      source = replace(string(._path) ?? "", r'^/+|/+$', "")
+      del(._path)
+      del(.source_type)
+      del(.timestamp)
+      if source == "" { source = "unknown" }
+      . = {
+        "id": uuid_v7(),
+        "received_at": to_unix_timestamp(now(), unit: "milliseconds"),
+        "source": source,
+        "host": to_string(._host) ?? "",
+        "session_id": to_string(.session_id) ?? "",
+        "raw": encode_json(.)
+      }
+
+sinks:
+  r2:
+    type: aws_s3
+    inputs: [row]
+    bucket: "${S3_BUCKET}"
+    endpoint: "${S3_ENDPOINT}"
+    region: "${S3_REGION}"
+    auth:
+      access_key_id: "${S3_ACCESS_KEY_ID}"
+      secret_access_key: "${S3_SECRET_ACCESS_KEY}"
+    # Days are the day of arrival (UTC). compact.ts merges the part-* files
+    key_prefix: "events/date=%F/part-"
+    filename_extension: parquet
+    encoding:
+      codec: json
+    compression: none
+    batch_encoding:
+      codec: parquet
+      schema_file: /etc/vector/row.schema
+      compression:
+        algorithm: zstd
+        level: 9
+    batch:
+      max_bytes: 20000000
+      timeout_secs: ${BATCH_SECONDS}
+    buffer:
+      type: disk
+      max_size: 1073741824
