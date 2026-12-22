@@ -1,6 +1,7 @@
 # Devin のモデルを hermes-devin-acp (raffr85/hermes-devin-acp) で使うインスタンス。
-# plugin は Devin の shell / fs をこのコンテナの中で承認なしに動かすので、第三者の文章 (X) を読む
-# hermes-claude には入れず 1 本に分けた。同じ理由で、hermes-claude も居る hermes-matrix / hermes-alerts
+# plugin は Devin の shell / fs をこのコンテナの中で動かすので、hermes-claude には入れず 1 本に分けた。
+# 例外は daily-picks で、第三者の記事と X の投稿を shell を許した Devin に読ませる (利用者の決定、2026-12-23)。
+# 分けたのと同じ理由で、hermes-claude も居る hermes-matrix / hermes-alerts
 # には入れず、tuwunel とだけ繋がる専用 network に置く (Coolify の connect_to_docker_network も false)。
 # healthcheck は docker の health だけで、ntfy には通知しない (通知の token を Devin から読める所に置かない)。
 # dashboard は公開しない。devin CLI と plugin と資格情報は volume (/opt/data) に置く。
