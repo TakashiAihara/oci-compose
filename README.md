@@ -11,6 +11,7 @@ apps/
 ├── homepage/
 │   ├── docker-compose.yml
 │   └── config/             # services.yaml 等
+├── log-collector/          # ログの受け口 (Vector) と R2 への保存
 ├── ntfy/
 │   ├── docker-compose.yml
 │   └── config/             # server.yml

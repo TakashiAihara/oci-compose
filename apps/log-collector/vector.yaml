@@ -1,0 +1,82 @@
+data_dir: /var/lib/vector
+
+sources:
+  http_in:
+    type: http_server
+    address: 0.0.0.0:8686
+    strict_path: false
+    # Keeps what Vector adds (path, timestamp) out of the event
+    log_namespace: true
+    # One event per line, kept as text: decoding here would round integers above 2^63
+    framing:
+      method: newline_delimited
+      newline_delimited:
+        # Longer lines are skipped with a warning. Once buffered, an event of 100 MB ran the 512 MB
+        # container out of memory on every restart
+        max_length: 20000000
+    decoding:
+      codec: bytes
+    auth:
+      strategy: bearer
+      token: "${LOG_COLLECTOR_TOKEN}"
+
+transforms:
+  row:
+    type: remap
+    inputs: [http_in]
+    source: |
+      received = now()
+      # The URL path names the source, so a sender only needs its URL set: POST /claude-hooks
+      source = replace(string(%http_server.path) ?? "", r'^/+|/+$', "")
+      if source == "" { source = "unknown" }
+
+      raw = to_string(.) ?? ""
+      event = object(parse_json(raw) ?? null) ?? null
+      # raw must stay valid JSON: DuckDB stops the whole query at the first value that is not
+      if event == null {
+        raw = encode_json({"message": raw})
+        event = {}
+      }
+
+      . = {
+        "id": uuid_v7(),
+        "received_at": to_unix_timestamp(received, unit: "milliseconds"),
+        "date": format_timestamp!(received, "%Y-%m-%d"),
+        "source": source,
+        "host": to_string(event._host) ?? "",
+        "session_id": to_string(event.session_id) ?? "",
+        "raw": raw
+      }
+
+sinks:
+  r2:
+    type: aws_s3
+    inputs: [row]
+    bucket: "${S3_BUCKET}"
+    endpoint: "${S3_ENDPOINT}"
+    region: "${S3_REGION}"
+    auth:
+      access_key_id: "${S3_ACCESS_KEY_ID}"
+      secret_access_key: "${S3_SECRET_ACCESS_KEY}"
+    # By default a 403 (expired or wrong key) or 404 drops the events. This keeps them in the buffer
+    retry_strategy:
+      type: all
+    # date is not in row.schema, so it only names the directory. "%F" would be the day of the
+    # upload, which differs from received_at when events wait in the buffer over midnight
+    key_prefix: "events/date={{ date }}/part-"
+    filename_extension: parquet
+    encoding:
+      codec: json
+    compression: none
+    batch_encoding:
+      codec: parquet
+      schema_file: /etc/vector/row.schema
+      compression:
+        algorithm: zstd
+        level: 9
+    batch:
+      max_bytes: 20000000
+      timeout_secs: ${BATCH_SECONDS}
+    buffer:
+      type: disk
+      max_size: 1073741824
