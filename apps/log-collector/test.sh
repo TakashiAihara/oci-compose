@@ -33,7 +33,7 @@ check() { # name expected actual
   if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected [$2] got [$3]"; fail=1; fi
 }
 q() {
-  duckdb -bail -noheader -list -c "LOAD httpfs; CREATE SECRET (TYPE s3, KEY_ID 'testkey', SECRET 'testsecret123',
+  duckdb -bail -noheader -list -c "INSTALL httpfs; LOAD httpfs; CREATE SECRET (TYPE s3, KEY_ID 'testkey', SECRET 'testsecret123',
     ENDPOINT '127.0.0.1:$minio', USE_SSL false, URL_STYLE 'path', REGION 'us-east-1'); $1" 2>&1 | tail -1
 }
 files() { q "SELECT count(*) FROM glob('s3://logs-test/events/**/$1')"; }
@@ -60,8 +60,11 @@ check "event is accepted" 200 "$(post /claude-hooks "$sent")"
 check "lines are accepted" 200 "$(post /files/ $'{"n":2}\n{"n":3}\n')"
 check "plain text and broken bytes are accepted" 200 "$(post /text $'not "json"\n[1]\n\xff\xfe\n')"
 check "no path is accepted" 200 "$(post / '{"n":4}')"
-wait_for 8 q "SELECT count(*) FROM $rows"
-check "every event has a row" 8 "$(q "SELECT count(*) FROM $rows")"
+{ head -c 21000000 /dev/zero | tr '\0' a; printf '\n{"n":"after"}\n'; } > "$work/long"
+check "an oversized line is accepted" 200 "$(post /long "@$work/long")"
+wait_for 9 q "SELECT count(*) FROM $rows"
+check "only the oversized line is skipped" '{"n":"after"}' "$(q "SELECT string_agg(raw, '') FROM $rows WHERE source='long'")"
+check "every event has a row" 9 "$(q "SELECT count(*) FROM $rows")"
 check "columns" "h1|s1|1" "$(q "SELECT host, session_id, raw->>'n' FROM $rows WHERE source='claude-hooks' AND host='h1'")"
 check "each line becomes a row" '{"n":2}{"n":3}' "$(q "SELECT string_agg(raw, '' ORDER BY raw) FROM $rows WHERE source='files'")"
 check "text that is not an object is wrapped" '[1]|not "json"' \
@@ -72,8 +75,17 @@ check "raw is what was sent" "$sent" "$(q "SELECT raw FROM $rows WHERE host='h1'
 check "received_at is now" true "$(q "SELECT bool_and(abs(epoch(now()) - epoch(received_at)) < 120) FROM $rows")"
 check "partition is the day of arrival" true "$(q "SELECT bool_and(date::VARCHAR = strftime(received_at AT TIME ZONE 'UTC', '%Y-%m-%d')) FROM $rows")"
 
-post /claude-hooks '{"n":5}' >/dev/null
-wait_for 9 q "SELECT count(*) FROM $rows"
+# The store refuses the upload until the bucket exists
+S3_BUCKET=logs-later dc up -d log-vector >/dev/null 2>&1
+vector=$(dc port log-vector 8686 | cut -d: -f2)
+wait_for 200 post /claude-hooks '{"n":5}'
+sleep 5
+dc exec -T minio mkdir /data/logs-later
+later="read_parquet('s3://logs-later/events/**/*.parquet')"
+wait_for 1 q "SELECT count(*) FROM $later"
+check "a refused upload is kept and sent later" '{"n":5}' "$(q "SELECT raw FROM $later")"
+dc up -d log-vector >/dev/null 2>&1
+vector=$(dc port log-vector 8686 | cut -d: -f2)
 # More keys than one listing page (1000), sorted before every date
 q "COPY (SELECT i, 1 AS x FROM range(1001) t(i)) TO 's3://logs-test/events/a' (FORMAT csv, PARTITION_BY (i))" >/dev/null
 check "listing needs a second page" 1001 "$(files '*.csv')"
@@ -89,6 +101,8 @@ dc up -d log-compact >/dev/null 2>&1
 compact=$(dc port log-compact 8080 | cut -d: -f2)
 wait_for 200 health
 check "healthy after a run that found new files" 200 "$(health)"
+check "an event sent to the health address is refused" 404 "$(curl -s -o /dev/null -w '%{http_code}' -d '{}' "http://127.0.0.1:$compact/")"
+check "so is any other path" 404 "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$compact/kit")"
 # The first heartbeat may already sit in a part file of its own
 check "one file per day" 1 "$(q "SELECT max(n) FROM (SELECT count(DISTINCT filename) n FROM read_parquet('s3://logs-test/events/**/*.parquet', filename=true) WHERE source<>'heartbeat' GROUP BY date)")"
 check "rows survive the merge" "$before" "$(q "$ids")"
@@ -107,7 +121,9 @@ dc stop log-vector >/dev/null 2>&1
 compact_once; check "a run fails when the collector does not answer" 1 $?
 check "and still merges what is there" 0 "$(files 'part-*')"
 # Something answers 200 but nothing lands in the bucket: a collector that cannot upload
-compact_once -e COLLECTOR_URL=http://127.0.0.1:8080/; check "a run fails when nothing new arrived" 1 $?
+dc exec -d log-compact bun -e 'Bun.serve({ port: 8099, fetch: () => new Response("ok") })'
+compact_once -e COLLECTOR_URL=http://127.0.0.1:8099/; check "a run fails when nothing new arrived" 1 $?
+check "for that reason only" 1 "$(command grep -c 'run failed: Error: nothing arrived' "$work/compact.log")"
 # /health turns while the process keeps running
 dc start log-vector >/dev/null 2>&1
 INTERVAL_SECONDS=2 RETRY_SECONDS=1 dc up -d log-compact >/dev/null 2>&1

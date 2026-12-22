@@ -17,7 +17,10 @@ services:
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?set via Coolify env}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set via Coolify env}
       LOG_COLLECTOR_TOKEN: ${LOG_COLLECTOR_TOKEN:?set via Coolify env}
+      # Must stay below INTERVAL_SECONDS and RETRY_SECONDS of log-compact
       BATCH_SECONDS: ${BATCH_SECONDS:-300}
+      # Memory while emptying a full buffer grows with the number of threads
+      VECTOR_THREADS: 2
     volumes:
       # Events not yet in R2 survive a restart here
       - log-vector-data:/var/lib/vector
@@ -44,7 +47,7 @@ services:
       LOG_COLLECTOR_TOKEN: ${LOG_COLLECTOR_TOKEN:?set via Coolify env}
       COLLECTOR_URL: http://log-vector:8686/heartbeat
       INTERVAL_SECONDS: ${INTERVAL_SECONDS:-3600}
-      RETRY_SECONDS: ${RETRY_SECONDS:-600}
+      RETRY_SECONDS: ${RETRY_SECONDS:-400}
     deploy:
       resources:
         limits:

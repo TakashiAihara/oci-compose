@@ -1,5 +1,7 @@
 import { S3Client } from "bun";
-import { rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
+
+const spill = "/tmp/compact";
 
 const required = (name: string) => {
   const value = process.env[name];
@@ -72,22 +74,28 @@ async function listDays() {
 
 const literal = (text: string) => `'${text.replaceAll("'", () => "''")}'`;
 const object = (key: string) => literal(`s3://${bucket}/${key}`);
-const readParquet = (keys: string[]) =>
-  `read_parquet([${keys.map(object).join(", ")}], hive_partitioning = false, union_by_name = true)`;
+const readParquet = (keys: string[], options = "filename = false") =>
+  `read_parquet([${keys.map(object).join(", ")}], hive_partitioning = false, union_by_name = true, ${options})`;
 
 async function merge(date: string, keys: string[]) {
   const output = `events/date=${date}/merged-${crypto.randomUUID()}.parquet`;
-  const temp = `/tmp/compact-${crypto.randomUUID()}`;
-  // NOTE: with one thread, DuckDB 2.0.1 in a 1 GB container merged a day with 2.6 GB of raw; with two it ran out of memory
+  const temp = `${spill}/${crypto.randomUUID()}`;
+  await mkdir(spill, { recursive: true });
+  const source = readParquet(keys, "filename = true, file_row_number = true");
+  // NOTE: no sort and a byte limit on row groups, because raw can be tens of KB per row. In a 1 GB container
+  // DuckDB 2.0.1 merged 960 MB of 20 KB rows this way, and ran out of memory when it sorted them
   const sql = `
 LOAD httpfs;
 SET memory_limit = '600MB';
 SET temp_directory = ${literal(temp)};
 SET threads = 1;
+SET preserve_insertion_order = false;
 CREATE SECRET (TYPE s3, KEY_ID getenv('S3_ACCESS_KEY_ID'), SECRET getenv('S3_SECRET_ACCESS_KEY'),
   REGION getenv('S3_REGION'), ENDPOINT ${literal(endpoint.host)}, USE_SSL ${endpoint.protocol === "https:"}, URL_STYLE 'path');
-COPY (SELECT * FROM ${readParquet(keys)} QUALIFY row_number() OVER (PARTITION BY id) = 1 ORDER BY received_at)
-  TO ${object(output)} (FORMAT parquet, COMPRESSION zstd);
+COPY (
+  SELECT * EXCLUDE (filename, file_row_number) FROM ${source}
+  WHERE {f: filename, r: file_row_number} IN (SELECT min({f: filename, r: file_row_number}) FROM ${source} GROUP BY id)
+) TO ${object(output)} (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE_BYTES '64MB');
 SELECT (SELECT count(*) FROM ${readParquet([output])}), (SELECT count(DISTINCT id) FROM ${readParquet(keys)});
 `;
 
@@ -150,24 +158,34 @@ async function run() {
   if (failures.length) throw new Error(failures.join("; "));
 }
 
+let lastFailure = "no run has succeeded yet";
+
 const attempt = () =>
   run().then(
     () => true,
     (error) => {
-      console.error(`run failed: ${reason(error)}`);
+      lastFailure = reason(error);
+      console.error(`run failed: ${lastFailure}`);
       return false;
     },
   );
 
 if (process.argv.includes("--once")) process.exit((await attempt()) ? 0 : 1);
 
+// A run that was killed could not remove its spill files
+await rm(spill, { recursive: true, force: true });
+
 let lastSuccess: number | undefined;
 Bun.serve({
   port: 8080,
-  fetch: () =>
-    lastSuccess !== undefined && performance.now() - lastSuccess <= 2.5 * interval * 1000
+  fetch: (request) => {
+    // A 200 here for anything else would tell a misrouted sender that its event was stored
+    if (request.method !== "GET" || !/^\/(health)?$/.test(new URL(request.url).pathname)) return new Response("not found", { status: 404 });
+
+    return lastSuccess !== undefined && performance.now() - lastSuccess <= 2.5 * interval * 1000
       ? new Response("ok")
-      : new Response("stale", { status: 503 }),
+      : new Response(`stale: ${lastFailure}`, { status: 503 });
+  },
 });
 
 while (true) {

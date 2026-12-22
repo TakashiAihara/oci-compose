@@ -10,6 +10,10 @@ sources:
     # One event per line, kept as text: decoding here would round integers above 2^63
     framing:
       method: newline_delimited
+      newline_delimited:
+        # Longer lines are skipped with a warning. Once buffered, an event of 100 MB ran the 512 MB
+        # container out of memory on every restart
+        max_length: 20000000
     decoding:
       codec: bytes
     auth:
@@ -54,6 +58,9 @@ sinks:
     auth:
       access_key_id: "${S3_ACCESS_KEY_ID}"
       secret_access_key: "${S3_SECRET_ACCESS_KEY}"
+    # By default a 403 (expired or wrong key) or 404 drops the events. This keeps them in the buffer
+    retry_strategy:
+      type: all
     # date is not in row.schema, so it only names the directory. "%F" would be the day of the
     # upload, which differs from received_at when events wait in the buffer over midnight
     key_prefix: "events/date={{ date }}/part-"
