@@ -58,6 +58,15 @@ def test_cycle_total_is_reported_once_when_it_passes_half_the_limit():
     assert "・12/11 の更新からの累計: 3.04 TB" in cycle_days(5, 50)[1]
 
 
+def test_pace_skips_an_incomplete_day():
+    db = duckdb.connect()
+    db.execute(
+        f"""CREATE TABLE wan AS SELECT ts, CASE WHEN ts < {T0} THEN 11e6 ELSE 1e6 END AS down_bps, 0.0 AS up_bps
+            FROM range({T0 - 3 * 86400}, {T0 + 86400}) r(ts) WHERE NOT (ts >= {T0 - 86400} AND ts < {T0 - 43200})""")
+    # (118.8 + 118.8 + 10.8) / 3; taking the last three calendar days would give 65 GB.
+    assert any("1 日 83 GB" in line for line in td.report(db, DAY, {"wan"})[1])
+
+
 def test_two_hours_of_video_at_the_cap_is_not_an_anomaly():
     # 1 Mbps all day is 10.8 GB, so 2 h at 25 Mbps would triple a day this quiet; give both days real use.
     use = "CASE WHEN abs(h) BETWEEN 18 AND 22 THEN 10 ELSE 0 END"
@@ -82,7 +91,39 @@ def test_device_that_pauses_for_an_hour_is_not_constant():
     assert run(lan="CASE WHEN h = 5 THEN 0 ELSE 3 END")[0] == []
 
 
-@pytest.mark.parametrize("seconds, fires", [(660, True), (540, False)])
+def test_ct_streaming_is_still_found_when_the_router_was_not_polled_for_an_hour():
+    text = "\n".join(run(lan="20", lan_where=f"NOT (ts >= {T0 + 7200} AND ts < {T0 + 10800})")[0])
+    assert "一日中流し続けている端末" in text
+
+
+def test_device_that_was_offline_for_an_hour_is_not_constant():
+    offline = f"NOT (mac = '{CT}' AND ts >= {T0 + 7200} AND ts < {T0 + 10800})"
+    assert run(lan="20", lan_where=offline)[0] == []
+
+
+def test_missing_quiet_hour_does_not_make_the_line_look_never_quiet():
+    # Busy all day except 03:00, and exactly that hour was not recorded.
+    busy = "CASE WHEN h >= 0 THEN 4 ELSE 0 END"
+    quiet_hour = f"NOT (ts >= {T0 + 10800} AND ts < {T0 + 14400})"
+    assert "静かにならない" in "\n".join(run(wan=busy)[0])
+    assert "静かにならない" not in "\n".join(run(wan=busy, wan_where=quiet_hour)[0])
+
+
+def test_small_jump_over_a_quiet_day_is_not_an_anomaly():
+    # About 0.6 GB to 3.4 GB: over five times as much, but only 2.8 GB more.
+    assert run(wan_total="CASE WHEN h < 0 THEN 0.06 WHEN h < 7 THEN 0.9 ELSE 0.06 END")[0] == []
+
+
+def test_traffic_between_silent_samples_is_not_silence():
+    assert run(wan_total="CASE WHEN ts % 2 = 0 THEN 0 ELSE 1 END")[0] == []
+
+
+def test_grown_devices_are_not_named_without_the_day_before():
+    text = "\n".join(run(wan="CASE WHEN h >= 0 THEN 20 ELSE 0 END", lan="20", lan_where=f"ts >= {T0}")[0])
+    assert "前日より大幅に多い" in text and "増えた端末" not in text
+
+
+@pytest.mark.parametrize("seconds, fires", [(600, True), (599, False)])
 def test_wan_silence(seconds, fires):
     text = "\n".join(run(wan_total=f"CASE WHEN ts >= {T0 + 7200} AND ts < {T0 + 7200 + seconds} THEN 0.01 ELSE 1 END")[0])
     assert ("通信がほぼゼロ: WAN (Starlink) 02:00〜02:" in text) == fires
@@ -90,7 +131,7 @@ def test_wan_silence(seconds, fires):
 
 def test_lan_silence_needs_every_device_at_zero():
     db_rows = run(lan_where=f"NOT (ts >= {T0 + 7200} AND ts < {T0 + 9000} AND mac <> '{CT}')")[0]
-    assert db_rows == ["通信がゼロ: LAN (AX73) の全端末 02:00〜02:29"]
+    assert db_rows == ["通信がゼロ: LAN (AX73) の全端末 02:00〜02:30"]
 
 
 def test_missing_samples_are_reported_as_a_stopped_measurement():

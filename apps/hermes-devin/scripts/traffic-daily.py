@@ -49,6 +49,7 @@ SURGE_RATIO, SURGE_MIN_GB = 2.0, 10.0
 # A forgotten job never goes quiet, unlike video or downloads, so look at the quietest hour of the day.
 CONSTANT_MBPS = 1.0
 CONSTANT_RATIO = 3.0
+HOUR_MIN_COVERAGE, MIN_HOURS = 0.8, 20
 SILENT_MBPS, SILENT_SEC = 0.05, 600
 
 # The router reports these instead of a real name for some polls, even for devices that have one.
@@ -102,7 +103,8 @@ def fetch(s3, bucket, start, end, dest):
                 raise
             return 0
 
-    with ThreadPoolExecutor(16) as pool:
+    # botocore keeps 10 connections by default.
+    with ThreadPoolExecutor(10) as pool:
         return sum(pool.map(get, keys))
 
 
@@ -119,22 +121,20 @@ def hhmm(ts):
     return dt.datetime.fromtimestamp(ts, JST).strftime("%H:%M")
 
 
-def longest_run(rows, step):
-    """Longest (start, end) covered by consecutive timestamps no more than `step` seconds apart."""
+def silence(db, table, value, limit, t0, interval):
+    """Longest (start, end) below `limit`, if it lasts SILENT_SEC. Traffic or a missing sample ends a run."""
+    rows = db.execute(
+        f"SELECT ts, sum({value}) < {limit} FROM {table} WHERE ts >= {t0} AND ts < {t0 + DAY_SEC} GROUP BY ts ORDER BY ts"
+    ).fetchall()
     best = run = None
-    for ts in rows:
-        run = (run[0], ts) if run and ts - run[1] <= step else (ts, ts)
+    for ts, silent in rows:
+        if not silent:
+            run = None
+            continue
+        run = (run[0], ts + interval) if run and ts - run[1] <= interval else (ts, ts + interval)
         if best is None or run[1] - run[0] > best[1] - best[0]:
             best = run
-    return best
-
-
-def silence(db, table, value, limit, t0, step):
-    rows = db.execute(
-        f"SELECT ts FROM {table} WHERE ts >= {t0} AND ts < {t0 + DAY_SEC} GROUP BY ts HAVING sum({value}) < {limit} ORDER BY ts"
-    ).fetchall()
-    run = longest_run([r[0] for r in rows], step)
-    return run if run and run[1] - run[0] >= SILENT_SEC else None
+    return best if best and best[1] - best[0] >= SILENT_SEC else None
 
 
 def gap_text(db, table, t0):
@@ -159,19 +159,24 @@ def label(dev):
 
 
 def devices(db, t0):
-    """Per MAC: GB on the day and the day before, and Mbps in its quietest hour of the day."""
+    """Per MAC: GB on the day and the day before, and Mbps in its quietest hour of the day.
+
+    Hours the router was barely polled are left out, and a device missing from any other hour was quiet.
+    """
     generic = ", ".join(f"'{h}'" for h in GENERIC_HOSTS)
     rows = db.execute(
         f"""
-        WITH h AS (
-          SELECT mac, (ts - {t0 - DAY_SEC}) // 3600 AS h, sum(delta_bytes) AS b
-          FROM lan WHERE ts >= {t0 - DAY_SEC} AND ts < {t0 + DAY_SEC} GROUP BY ALL
+        WITH l AS (
+          SELECT *, (ts - {t0 - DAY_SEC}) // 3600 AS h FROM lan WHERE ts >= {t0 - DAY_SEC} AND ts < {t0 + DAY_SEC}
+        ), polled AS (
+          SELECT h, count(DISTINCT ts) * {LAN_POLL_SEC} AS secs FROM l GROUP BY h
+          HAVING h >= 24 AND secs >= {HOUR_MIN_COVERAGE * 3600}
         ), v AS (
           SELECT mac, coalesce(sum(b) FILTER (WHERE h >= 24), 0) / 1e9 AS gb,
                  coalesce(sum(b) FILTER (WHERE h < 24), 0) / 1e9 AS prev_gb,
-                 CASE WHEN count(*) FILTER (WHERE h >= 24) = 24
-                      THEN min(b) FILTER (WHERE h >= 24) * 8 / 3600 / 1e6 ELSE 0 END AS floor_mbps
-          FROM h GROUP BY mac
+                 CASE WHEN count(secs) = (SELECT count(*) FROM polled) AND count(secs) >= {MIN_HOURS}
+                      THEN min(b * 8 / secs / 1e6) ELSE 0 END AS floor_mbps
+          FROM (SELECT mac, h, sum(delta_bytes) AS b FROM l GROUP BY ALL) LEFT JOIN polled USING (h) GROUP BY mac
         ), n AS (
           SELECT mac, coalesce(mode(hostname) FILTER (WHERE hostname NOT IN ({generic})), '') AS host,
                  mode(ip) AS ip FROM lan GROUP BY mac
@@ -199,7 +204,7 @@ def wan_section(db, day_start, anomalies, devs, prev_lan_ok):
     full = {d: v[1] + v[2] for d, v in days.items() if v[0] >= WAN_MIN_COVERAGE}
     prev = full.get(-1)
 
-    pace_days = [full[d] for d in range(1 - PACE_DAYS, 1) if d in full]
+    pace_days = [full[d] for d in sorted(full)[-PACE_DAYS:]]
     per_day = sum(pace_days) / len(pace_days) if pace_days else None
     if per_day is not None and per_day * MONTH_DAYS / 1e3 >= CYCLE_WARN_TB:
         anomalies.append(
@@ -211,7 +216,7 @@ def wan_section(db, day_start, anomalies, devs, prev_lan_ok):
                    coalesce(sum(down_bps + up_bps) FILTER (WHERE ts < {t0}), 0) / 8e12
             FROM wan WHERE ts >= {c0} AND ts < {t0 + DAY_SEC}""").fetchone()
     # A cycle whose beginning was not recorded would show a total that is far too low.
-    known = first is not None and first - c0 <= DAY_SEC
+    known = first is not None and first - c0 < 3600
     since = f"{cycle_start.astimezone(JST):%-m/%-d}"
     if known and used_before < CYCLE_WARN_TB <= used:
         anomalies.append(
@@ -226,14 +231,17 @@ def wan_section(db, day_start, anomalies, devs, prev_lan_ok):
 
     hourly = db.execute(
         f"""SELECT (ts - {t0 - DAY_SEC}) // 3600 AS h, avg(down_bps + up_bps) / 1e6 FROM wan
-            WHERE ts >= {t0 - DAY_SEC} AND ts < {t0 + DAY_SEC} GROUP BY 1""").fetchall()
-    quiet_h, floor = min(((h - 24, m) for h, m in hourly if h >= 24), key=lambda x: x[1])
+            WHERE ts >= {t0 - DAY_SEC} AND ts < {t0 + DAY_SEC} GROUP BY 1
+            HAVING count(*) >= {HOUR_MIN_COVERAGE * 3600}""").fetchall()
+    today = [(m, h - 24) for h, m in hourly if h >= 24]
+    floor, quiet_h = min(today, default=(0, None))
     prev_floor = min((m for h, m in hourly if h < 24), default=None) if prev is not None else None
-    if prev_floor is not None and floor >= CONSTANT_MBPS and floor >= prev_floor * CONSTANT_RATIO:
+    # A missing hour may have been the quiet one, so only a complete day can count as never quiet.
+    if len(today) == 24 and prev_floor is not None and floor >= max(CONSTANT_MBPS, prev_floor * CONSTANT_RATIO):
         anomalies.append(
             f"回線が一日中静かにならない: 一番静かな {quiet_h} 時台でも平均 {floor:.1f} Mbps (前日は {prev_floor:.1f} Mbps)")
 
-    run = silence(db, "wan", "down_bps + up_bps", SILENT_MBPS * 1e6, t0, 5)
+    run = silence(db, "wan", "down_bps + up_bps", SILENT_MBPS * 1e6, t0, 1)
     if run:
         anomalies.append(f"通信がほぼゼロ: WAN (Starlink) {hhmm(run[0])}〜{hhmm(run[1])}")
     if coverage < WAN_MIN_COVERAGE:
@@ -244,7 +252,8 @@ def wan_section(db, day_start, anomalies, devs, prev_lan_ok):
         out.append(f"・ペース: 1 日 {per_day:.0f} GB → 1 か月続くと約 {per_day * MONTH_DAYS / 1e3:.1f} TB")
     if known:
         out.append(f"・{since} の更新からの累計: {used:.2f} TB")
-    out.append(f"・一番静かな時間: {quiet_h} 時台 平均 {floor:.1f} Mbps")
+    if quiet_h is not None:
+        out.append(f"・一番静かな時間: {quiet_h} 時台 平均 {floor:.1f} Mbps")
     return out
 
 
@@ -258,7 +267,7 @@ def lan_section(db, day_start, anomalies, devs):
         if d["floor"] >= CONSTANT_MBPS:
             anomalies.append(
                 f"一日中流し続けている端末: {label(d)} が 1 日 {d['gb']:.1f} GB (一番静かな 1 時間でも平均 {d['floor']:.1f} Mbps)")
-    run = silence(db, "lan", "delta_bytes", 1, t0, 3 * LAN_POLL_SEC)
+    run = silence(db, "lan", "delta_bytes", 1, t0, LAN_POLL_SEC)
     if run:
         anomalies.append(f"通信がゼロ: LAN (AX73) の全端末 {hhmm(run[0])}〜{hhmm(run[1])}")
     coverage = polls / (DAY_SEC / LAN_POLL_SEC)
@@ -300,7 +309,7 @@ def main():
         have = set()
         with tempfile.TemporaryDirectory() as tmp:
             for name, bucket, since in (
-                ("wan", "starlink-monitor", min(cycle_start_of(day_end), day_start - dt.timedelta(days=PACE_DAYS))),
+                ("wan", "starlink-monitor", min(cycle_start_of(day_end), day_start - dt.timedelta(days=2 * PACE_DAYS))),
                 ("lan", "ax73-monitor", day_start - dt.timedelta(days=1)),
             ):
                 try:
