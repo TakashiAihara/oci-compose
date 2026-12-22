@@ -20,6 +20,10 @@ services:
       # Skill for the daily-picks cron job (articles -> kiwame). Its criteria.md and working files live in the
       # volume (/opt/data/daily-picks), because this repository is public; KIWAME_API_* are in the volume's .env
       - ./skills/daily-picks:/opt/data/skills/home/daily-picks:ro
+      # Hermes cancels every permission request from Devin, and Devin ignores permission_mode under ACP. This
+      # project config allows the shell and web fetches only when the job runs with --workdir /opt/data/daily-picks,
+      # which must be a git root (git init, once) for Devin to read it
+      - ./skills/daily-picks/workdir/.devin:/opt/data/daily-picks/.devin:ro
     command: ["gateway", "run"]
     healthcheck:
       test: ["CMD", "python3", "/opt/healthcheck.py"]

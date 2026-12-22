@@ -1,0 +1,5 @@
+{
+  "permissions": {
+    "allow": ["exec", "Fetch(https://*)", "Fetch(http://*)"]
+  }
+}
