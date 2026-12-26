@@ -5,6 +5,9 @@
 # には入れず、tuwunel とだけ繋がる専用 network に置く (Coolify の connect_to_docker_network も false)。
 # healthcheck は docker の health だけで、ntfy には通知しない (通知の token を Devin から読める所に置かない)。
 # dashboard は公開しない。devin CLI と plugin と資格情報は volume (/opt/data) に置く。
+# Devin の使用量は Devin 自身が送る。設定は volume の /opt/data/home/.config/devin/config.json の otel で、place は hermes。
+# 鍵は書き込み専用。volume を作り直したら入れ直す (入れるまで使用量は届かない)。disable_user_prompt_logging と
+# disable_tool_logging を外すと、プロンプト・応答・道具の引数まで送られる
 services:
   hermes-devin:
     # plugin は Hermes v0.23.2 以上を要する。:latest は oi1 で古い版 (v0.22.1) のまま残るので版で指す
