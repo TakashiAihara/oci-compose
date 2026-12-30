@@ -6,9 +6,11 @@ Before=docker.service
 
 [Service]
 Type=notify
-ExecStartPre=/bin/mkdir -p /mnt/tver-save /var/cache/rclone-tver
+# The mountpoint is immutable so that, with the mount down, the container's writes fail instead of filling the host disk
+ExecStartPre=/bin/sh -c 'mkdir -p /mnt/tver-save /var/cache/rclone-tver && chattr +i /mnt/tver-save'
+# 0777 / allow-other on purpose: the container runs as uid 1000, and the drive.file token only reaches the TVerRec folder
 ExecStart=/usr/bin/rclone mount tver:TVerRec /mnt/tver-save --vfs-cache-mode writes --cache-dir /var/cache/rclone-tver --vfs-cache-max-size 5G --poll-interval 1m --dir-perms 0777 --file-perms 0666 --allow-other --uid 1000 --gid 1000
-ExecStop=/bin/fusermount3 -u /mnt/tver-save
+
 # rebinding the mount breaks a running container's bind; restart it only if it is running
 ExecStartPost=-/bin/sh -c 'for c in $$(docker ps -q --filter label=com.docker.compose.service=tverrec); do docker restart $$c; done'
 Restart=on-failure

@@ -12,12 +12,19 @@ services:
       # HLS fragments (about the size of the episode) are written here, so not tmpfs on a 12 GB host
       - tverrec-temp:/mnt/Temp
       # Google Drive (folder TVerRec) mounted on the host by host/rclone-tver.service with a drive.file token.
-      # rslave so a remount on the host reaches the container. Downloads land here directly:
+      # A remount on the host does not reach a running container, so the unit restarts it. Downloads land here directly
+      # (history.csv marks an episode before it is fetched, so a write that misses Drive is not retried):
       # TVerRec only moves Work -> Save into folders that already exist under Save, so Save stays an empty local volume
       - /mnt/tver-save:/mnt/Work:rslave
       - tverrec-save:/mnt/Save
       # history.csv (episodes already downloaded) and the other files the image seeds on first start
       - tverrec-data:/app/TVerRec/container-data
+    healthcheck:
+      # unhealthy when /mnt/Work is the plain host directory instead of the Drive mount
+      test: ["CMD-SHELL", "grep -q ' /mnt/Work fuse' /proc/mounts"]
+      interval: 5m
+      timeout: 10s
+      retries: 1
     configs:
       - source: tverrec-keyword
         target: /app/TVerRec/container-data/keyword.conf
