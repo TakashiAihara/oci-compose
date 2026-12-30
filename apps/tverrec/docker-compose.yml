@@ -1,0 +1,49 @@
+services:
+  tverrec:
+    # Multi-arch (amd64 / arm64). Entrypoint runs src/loop.ps1: bulk download every loopCycle (3600 s)
+    image: dongaba/tverrec:latest
+    restart: unless-stopped
+    tty: true
+    stdin_open: true
+    environment:
+      TZ: Asia/Tokyo
+      POWERSHELL_TELEMETRY_OPTOUT: 1
+    volumes:
+      # HLS fragments (about the size of the episode) are written here, so not tmpfs on a 12 GB host
+      - tverrec-temp:/mnt/Temp
+      # Google Drive (folder TVerRec) mounted on the host by host/rclone-tver.service with a drive.file token.
+      # A remount on the host does not reach a running container, so the unit restarts it. Downloads land here directly
+      # (history.csv marks an episode before it is fetched, so a write that misses Drive is not retried):
+      # TVerRec only moves Work -> Save into folders that already exist under Save, so Save stays an empty local volume
+      - /mnt/tver-save:/mnt/Work:rslave
+      - tverrec-save:/mnt/Save
+      # history.csv (episodes already downloaded) and the other files the image seeds on first start
+      - tverrec-data:/app/TVerRec/container-data
+    healthcheck:
+      # unhealthy when /mnt/Work is the plain host directory instead of the Drive mount
+      test: ["CMD-SHELL", "grep -q ' /mnt/Work fuse' /proc/mounts"]
+      interval: 5m
+      timeout: 10s
+      retries: 1
+    configs:
+      - source: tverrec-keyword
+        target: /app/TVerRec/container-data/keyword.conf
+
+configs:
+  tverrec-keyword:
+    content: |
+      # TVer series to download (series/<id>, the id is in the URL of the series page)
+      series/sr2tk8lazj	#ロンドンハーツ
+      series/srf5mcrw4o	#水曜日のダウンタウン
+      series/sr7x3ce7ak	#ガイアの夜明け
+      series/sre2549ef6	#カンブリア宮殿
+      series/srdbq6z17d	#やりすぎ都市伝説
+      series/srx2o7o3c8	#ワールドビジネスサテライト
+      series/sr3ifgwmt2	#テレビ千鳥
+      series/srlblerhue	#マツコの知らない世界
+      series/sr033d6j4c	#クレイジージャーニー
+
+volumes:
+  tverrec-temp:
+  tverrec-save:
+  tverrec-data:
