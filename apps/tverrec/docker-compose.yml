@@ -35,6 +35,13 @@ configs:
       # TVer series to download (series/<id>, the id is in the URL of the series page)
       series/sr2tk8lazj	#ロンドンハーツ
       series/srf5mcrw4o	#水曜日のダウンタウン
+      series/sr7x3ce7ak	#ガイアの夜明け
+      series/sre2549ef6	#カンブリア宮殿
+      series/srdbq6z17d	#やりすぎ都市伝説
+      series/srx2o7o3c8	#ワールドビジネスサテライト
+      series/sr3ifgwmt2	#テレビ千鳥
+      series/srlblerhue	#マツコの知らない世界
+      series/sr033d6j4c	#クレイジージャーニー
 
 volumes:
   tverrec-temp:
