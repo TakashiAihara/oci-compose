@@ -16,7 +16,9 @@ TimeoutStopSec=600
 ExecStart=/usr/bin/rclone mount tver:TVerRec /mnt/tver-save --vfs-cache-mode writes --cache-dir /var/cache/rclone-tver --vfs-cache-max-size 5G --poll-interval 1m --dir-perms 0777 --file-perms 0666 --allow-other --uid 1000 --gid 1000
 
 # rebinding the mount breaks a running container's bind; restart it only if it is running
-ExecStartPost=-/bin/sh -c 'for c in $$(docker ps -q --filter label=com.docker.compose.service=tverrec); do docker restart $$c; done'
+# Only when docker is already up: at boot docker.service waits for this unit, and calling docker here would
+# socket-activate it and deadlock until the start timeout
+ExecStartPost=-/bin/sh -c 'systemctl is-active --quiet docker.service || exit 0; for c in $$(docker ps -q --filter label=com.docker.compose.service=tverrec); do docker restart $$c; done'
 Restart=on-failure
 RestartSec=10
 
