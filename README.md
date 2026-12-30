@@ -17,7 +17,10 @@ apps/
 │   └── config/             # server.yml
 ├── rsshub/docker-compose.yml
 ├── smtp/docker-compose.yml
-└── tinyproxy/docker-compose.yml
+├── tinyproxy/docker-compose.yml
+└── tverrec/                # TVer の番組シリーズを定期取得して Google Drive に保存 (Web UI なし)
+    ├── docker-compose.yml  # 取得対象は configs の keyword.conf
+    └── host/rclone-tver.service  # oi1 の /etc/systemd/system に置く Drive の mount (Coolify の管理外)
 infra/
 └── coolify-bootstrap.md     # Coolify install / git 連携手順
 ```

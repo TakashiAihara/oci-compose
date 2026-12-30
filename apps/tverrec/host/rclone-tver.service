@@ -1,0 +1,18 @@
+[Unit]
+Description=rclone mount of Google Drive (drive.file) for TVerRec saves
+After=network-online.target
+Wants=network-online.target
+Before=docker.service
+
+[Service]
+Type=notify
+ExecStartPre=/bin/mkdir -p /mnt/tver-save /var/cache/rclone-tver
+ExecStart=/usr/bin/rclone mount tver:TVerRec /mnt/tver-save --vfs-cache-mode writes --cache-dir /var/cache/rclone-tver --vfs-cache-max-size 5G --poll-interval 1m --dir-perms 0777 --file-perms 0666 --allow-other --uid 1000 --gid 1000
+ExecStop=/bin/fusermount3 -u /mnt/tver-save
+# rebinding the mount breaks a running container's bind; restart it only if it is running
+ExecStartPost=-/bin/sh -c 'for c in $$(docker ps -q --filter label=com.docker.compose.service=tverrec); do docker restart $$c; done'
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
