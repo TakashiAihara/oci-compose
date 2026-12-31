@@ -41,7 +41,7 @@ Deploy is needed only when routes, the Dockerfile or the compose file change, no
 
 | Feed | Path |
 |---|---|
-| Google 画像検索 (taba google-images, daily; thumbnails are Google's gstatic ones) | `/taba/rows/google-images`. The subscription on FreshRSS keeps its older, longer URL, whose last segment is unread |
+| Google 画像検索 (taba google-images, daily, less duplicates and unwanted images; thumbnails are Google's gstatic ones). `TakashiAihara/google-image-filter` on ai1 writes the file, not taba, and it holds the last three days | `/taba/rows/google-images`. The subscription on FreshRSS keeps its older, longer URL, whose last segment is unread |
 
 ## Feeds built on `/render/xpath`
 
