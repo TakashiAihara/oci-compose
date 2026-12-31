@@ -99,7 +99,7 @@ export const route: Route = {
         source: 'The collector name, one with a [feeds] table in taba.toml',
         routeParams: 'Unread',
     },
-    description: "The items of the collector's newest run, from the JSON file taba writes to the R2 bucket taba-feeds after each run. The mapping from columns to items lives in taba's taba.toml.",
+    description: "The items of the collector's newest run, from the JSON file taba writes to the R2 bucket taba-feeds after each run (google-image-filter writes the one of google-images). The mapping from columns to items lives in taba's taba.toml.",
     categories: ['other'],
     features: {
         requireConfig: [
