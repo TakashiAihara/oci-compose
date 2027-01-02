@@ -1,0 +1,9 @@
+[Unit]
+Description=Copy the Forgejo data on oi1 to this host
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/forgejo-backup
+TimeoutStartSec=5400
