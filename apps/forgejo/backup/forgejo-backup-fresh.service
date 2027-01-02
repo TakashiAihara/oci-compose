@@ -1,0 +1,6 @@
+[Unit]
+Description=Fail when the newest Forgejo copy is older than 30 hours
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'find /var/backups/forgejo -name "forgejo-*.tar.gz" -mmin -1800 | grep .'

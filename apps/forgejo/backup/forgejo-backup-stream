@@ -6,15 +6,17 @@
 set -eu
 c=$(docker ps --filter name=^forgejo-knshxcgsyernczjsdfd2ytrg --format '{{.Names}}')
 [ -n "$c" ] && [ "$(printf '%s\n' "$c" | wc -l)" -eq 1 ] || { echo "forgejo のコンテナが 1 つに決まらない: [$c]" >&2; exit 1; }
-exec docker exec "$c" sh -c '
+exec docker exec "$c" flock -n /tmp/forgejo-backup.lock sh -c '
   set -eu; set -o pipefail
   cd /data; b=gitea/backup-db
-  # コンテナの再起動に重なると trap が走らず残る。1 回は 1 時間で打ち切られるので、3 時間前のものは動いていない
-  [ ! -d "$b" ] || find "$b" -maxdepth 0 -mmin +180 -exec rm -rf {} +
-  mkdir "$b" || { echo "$b がある (別の写しが実行中か、前回が途中で止まった)" >&2; exit 1; }
-  trap "rm -rf /data/$b" EXIT
-  sqlite3 gitea/gitea.db ".timeout 60000" ".backup $b/gitea.db"
-  [ "$(sqlite3 "$b/gitea.db" "pragma quick_check")" = ok ] || { echo "DB の写しが壊れている" >&2; exit 1; }
-  chown git:git "$b/gitea.db"
+  # sqlite3 は無い DB を空で作り、空の写しも quick_check は ok になる
+  [ -s gitea/gitea.db ] || { echo "gitea/gitea.db が無いか空" >&2; exit 1; }
+  # ロックを取れているので、残っているのは途中で止まった回のもの
+  rm -rf "$b"; trap "rm -rf /data/$b" EXIT
+  # root で開くと、WAL を root の持ち物で作って Forgejo が書けなくなりうる
+  su-exec git mkdir "$b"
+  su-exec git sqlite3 gitea/gitea.db ".timeout 60000" ".backup $b/gitea.db"
+  [ "$(su-exec git sqlite3 "$b/gitea.db" "pragma quick_check")" = ok ] || { echo "DB の写しが壊れている" >&2; exit 1; }
+  [ "$(su-exec git sqlite3 "$b/gitea.db" "select count(*) from repository")" -gt 0 ] || { echo "DB の写しに repo が 1 つも無い" >&2; exit 1; }
   tar -cf - --exclude="gitea/gitea.db" --exclude="gitea/gitea.db-*" --exclude=gitea/tmp --exclude=gitea/queues --exclude=gitea/indexers --exclude=gitea/log --exclude=gitea/repo-archive git ssh gitea | gzip -1
 '

@@ -1,0 +1,8 @@
+[Unit]
+Description=Hourly age check of the Forgejo copy
+
+[Timer]
+OnCalendar=hourly
+
+[Install]
+WantedBy=timers.target

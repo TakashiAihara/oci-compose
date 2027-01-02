@@ -1,18 +1,22 @@
 #!/bin/sh
 # cron1 で毎日走り、oi1 の Forgejo の写しを /var/backups/forgejo に 3 世代残す。
 # 受け取りの途中で切れた写しを世代に数えないよう、検査を通してから名前を付ける。
+# 走らなくなったことは forgejo-backup-fresh が見る。
 set -eu
 umask 077
 dir=/var/backups/forgejo
 part=$dir/.partial.tar.gz
+list=$dir/.list
 mkdir -p "$dir"
-trap 'rm -f "$part"' EXIT
-timeout -k 30 3600 ssh -n -T -o BatchMode=yes -o IdentitiesOnly=yes -i /root/.ssh/id_ed_forgejo_backup ubuntu@10.0.0.58 > "$part"
+trap 'rm -f "$part" "$list"' EXIT
+trap 'exit 1' INT TERM HUP
+timeout -k 30 3600 ssh -n -T -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o IdentitiesOnly=yes -i /root/.ssh/id_ed_forgejo_backup ubuntu@10.0.0.58 > "$part"
 gzip -t "$part"
-tar -tzf "$part" > "$dir/.list"
-grep -qx 'gitea/backup-db/gitea.db' "$dir/.list"
-grep -q '^git/repositories/.*/HEAD$' "$dir/.list"
-rm -f "$dir/.list"
+tar -tzf "$part" > "$list"
+for f in gitea/backup-db/gitea.db gitea/conf/app.ini; do
+  grep -qxF "$f" "$list" || { echo "写しに $f が無い" >&2; exit 1; }
+done
+grep -q '^git/repositories/.*/HEAD$' "$list" || { echo "写しに repo が無い" >&2; exit 1; }
 mv "$part" "$dir/forgejo-$(date +%F).tar.gz"
-ls -1 "$dir"/forgejo-*.tar.gz | sort | head -n -3 | xargs -r rm -f
+ls -1 "$dir"/forgejo-????-??-??.tar.gz | LC_ALL=C sort | head -n -3 | xargs -r rm -f
 ls -l "$dir"
