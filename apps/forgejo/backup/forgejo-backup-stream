@@ -1,0 +1,20 @@
+#!/bin/sh
+# Forgejo の /data を 1 本の tar.gz にして stdout に流す。引数も stdin も見ない
+# (cron1 の鍵の forced command として authorized_keys が呼ぶので、受け取る側からは何も選べない)。
+# DB は動いたまま写すと壊れうるので sqlite の .backup で作り、gitea/backup-db/gitea.db として入れる。
+# repo は DB より後に読む。逆だと、DB に載っているのに commit が無い PR ができる。
+set -eu
+c=$(docker ps --filter name=^forgejo-knshxcgsyernczjsdfd2ytrg --format '{{.Names}}')
+[ -n "$c" ] && [ "$(printf '%s\n' "$c" | wc -l)" -eq 1 ] || { echo "forgejo のコンテナが 1 つに決まらない: [$c]" >&2; exit 1; }
+exec docker exec "$c" sh -c '
+  set -eu; set -o pipefail
+  cd /data; b=gitea/backup-db
+  # コンテナの再起動に重なると trap が走らず残る。1 回は 1 時間で打ち切られるので、3 時間前のものは動いていない
+  [ ! -d "$b" ] || find "$b" -maxdepth 0 -mmin +180 -exec rm -rf {} +
+  mkdir "$b" || { echo "$b がある (別の写しが実行中か、前回が途中で止まった)" >&2; exit 1; }
+  trap "rm -rf /data/$b" EXIT
+  sqlite3 gitea/gitea.db ".timeout 60000" ".backup $b/gitea.db"
+  [ "$(sqlite3 "$b/gitea.db" "pragma quick_check")" = ok ] || { echo "DB の写しが壊れている" >&2; exit 1; }
+  chown git:git "$b/gitea.db"
+  tar -cf - --exclude="gitea/gitea.db" --exclude="gitea/gitea.db-*" --exclude=gitea/tmp --exclude=gitea/queues --exclude=gitea/indexers --exclude=gitea/log --exclude=gitea/repo-archive git ssh gitea | gzip -1
+'

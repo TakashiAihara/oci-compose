@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily copy of the Forgejo data
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
